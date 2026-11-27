@@ -26,17 +26,6 @@ static int32_t read_i24_le(const uint8_t *p)
     return ((int32_t)p[2] << 24 | (int32_t)p[1] << 16 | (int32_t)p[0] << 8) >> 8;
 }
 
-AP_Beacon_NLINK::AP_Beacon_NLINK(AP_Beacon &frontend) :
-    _frontend(frontend)
-{
-    const AP_SerialManager &serialmanager = AP::serialmanager();
-    uart = serialmanager.find_serial(AP_SerialManager::SerialProtocol_Beacon, 0);
-    if (uart == nullptr) {
-        return;
-    }
-
-    uart->begin(serialmanager.find_baudrate(AP_SerialManager::SerialProtocol_Beacon, 0));
-}
 
 void AP_Beacon_NLINK::update()
 {
@@ -55,16 +44,6 @@ void AP_Beacon_NLINK::update()
     }
 }
 
-
-ParseState _state = ParseState::HEADER;
-
-uint8_t  _header;          // 0x55 
-uint8_t  _func_mark;
-uint16_t _frame_len;       // 整帧长度（含帧头、含校验）
-uint16_t _idx;
-uint8_t  _buf[128];        // 至少能放下你支持的最长帧
-uint32_t _last_update_ms;
-
 void AP_Beacon_NLINK::parse_byte(uint8_t b)
 {
     switch (_state) {
@@ -75,6 +54,7 @@ void AP_Beacon_NLINK::parse_byte(uint8_t b)
             _buf[_idx++] = _header;
             _state = ParseState::FUNC_MARK;
         }
+        
         break;
 
     case ParseState::FUNC_MARK:
@@ -83,6 +63,9 @@ void AP_Beacon_NLINK::parse_byte(uint8_t b)
             _buf[_idx++] = _func_mark;
             _state = ParseState::PAYLOAD;
             _frame_len = 128; 
+        }
+        else {
+        _state = ParseState::HEADER;    // 不认识就回去重新找帧头
         }
         break;
 
