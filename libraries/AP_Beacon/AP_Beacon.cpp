@@ -79,44 +79,44 @@ const AP_Param::GroupInfo AP_Beacon::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_ORIENT_YAW", 4, AP_Beacon, orient_yaw, 0),
 
-    // @Param: ANCHOR_NUM
+    // @Param: _ANCHOR_NUM
     // @DisplayName: Number of beacon anchors set from parameters
-    // @Description: Number of beacon anchors whose positions are supplied by the A1_POS to A4_POS parameters. Zero means the anchor positions are supplied by the beacon system. Anchor positions are used to calculate the distance from the vehicle to each anchor and to generate the fence boundary when three or more anchors are defined
+    // @Description: Number of beacon anchors whose positions are supplied by the A1_POS to A4_POS parameters. Only used when BCN_TYPE is 4 (NLink). Zero means the anchor positions are supplied by the beacon system. Anchor positions are used to calculate the distance from the vehicle to each anchor and to generate the fence boundary when three or more anchors are defined
     // @Range: 0 4
     // @User: Advanced
-    AP_GROUPINFO("ANCHOR_NUM", 5, AP_Beacon, anchor_num, 0),
+    AP_GROUPINFO("_ANCHOR_NUM", 5, AP_Beacon, anchor_num, 0),
 
-    // @Param: A1_POS
+    // @Param: _A1_POS
     // @DisplayName: Anchor 1 position
-    // @Description: Position of anchor 1 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Description: Position of anchor 1 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down. Only used when BCN_TYPE is 4 (NLink)
     // @Units: m
     // @Vector3Parameter: 1
     // @User: Advanced
-    AP_GROUPINFO("A1_POS", 6, AP_Beacon, anchor_pos[0], 0),
+    AP_GROUPINFO("_A1_POS", 6, AP_Beacon, anchor_pos[0], 0),
 
-    // @Param: A2_POS
+    // @Param: _A2_POS
     // @DisplayName: Anchor 2 position
-    // @Description: Position of anchor 2 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Description: Position of anchor 2 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down. Only used when BCN_TYPE is 4 (NLink)
     // @Units: m
     // @Vector3Parameter: 1
     // @User: Advanced
-    AP_GROUPINFO("A2_POS", 7, AP_Beacon, anchor_pos[1], 0),
+    AP_GROUPINFO("_A2_POS", 7, AP_Beacon, anchor_pos[1], 0),
 
-    // @Param: A3_POS
+    // @Param: _A3_POS
     // @DisplayName: Anchor 3 position
-    // @Description: Position of anchor 3 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Description: Position of anchor 3 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down. Only used when BCN_TYPE is 4 (NLink)
     // @Units: m
     // @Vector3Parameter: 1
     // @User: Advanced
-    AP_GROUPINFO("A3_POS", 8, AP_Beacon, anchor_pos[2], 0),
+    AP_GROUPINFO("_A3_POS", 8, AP_Beacon, anchor_pos[2], 0),
 
-    // @Param: A4_POS
+    // @Param: _A4_POS
     // @DisplayName: Anchor 4 position
-    // @Description: Position of anchor 4 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Description: Position of anchor 4 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down. Only used when BCN_TYPE is 4 (NLink)
     // @Units: m
     // @Vector3Parameter: 1
     // @User: Advanced
-    AP_GROUPINFO("A4_POS", 9, AP_Beacon, anchor_pos[3], 0),
+    AP_GROUPINFO("_A4_POS", 9, AP_Beacon, anchor_pos[3], 0),
 
     AP_GROUPEND
 };
