@@ -41,6 +41,7 @@ public:
         Pozyx  = 1,
         Marvelmind = 2,
         Nooploop  = 3,
+        NLink  = 4,
 #if AP_BEACON_SITL_ENABLED
         SITL   = 10
 #endif
@@ -128,6 +129,14 @@ private:
     AP_Float origin_lon;
     AP_Float origin_alt;
     AP_Int16 orient_yaw;
+
+    // number of beacon anchors whose positions are supplied by the A1_POS .. A4_POS
+    // parameters (zero means the positions are supplied by the beacon system)
+    AP_Int8 anchor_num;
+
+    // anchor positions in meters in NED from the beacon system's origin, used by
+    // backends whose beacon system does not provide the anchor positions
+    AP_Vector3f anchor_pos[AP_BEACON_MAX_BEACONS];
 
     // external references
     AP_Beacon_Backend *_driver;

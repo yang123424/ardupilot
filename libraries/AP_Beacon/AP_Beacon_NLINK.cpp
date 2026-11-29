@@ -17,30 +17,35 @@
 
 #if AP_BEACON_ENABLED
 
-// debug
-#include <stdio.h>
-#include <AP_SerialManager/AP_SerialManager.h>
+// NLink protocol
+#define NLINK_FRAME_HEADER      0x55    // frame header of all NLink frames
+#define NLINK_FUNC_MARK_TAG0    0x01    // function mark of the tag position frame
+#define NLINK_TAG0_FRAME_LEN    128     // length of the tag position frame
+#define NLINK_TAG0_POS_OFS      4       // offset of x, y and z (int24, little-endian, mm)
+#define NLINK_TAG0_DIST_OFS     22      // offset of the distance to anchor 0 (int24, little-endian, mm)
+#define NLINK_TAG0_NUM_DIST     8       // number of anchor distances in the frame
+#define NLINK_TAG0_EOP_OFS      117     // offset of the x, y and z position error (uint8, cm)
+#define NLINK_MAX_BYTES_READ    1024    // max number of bytes processed per update call
 
 static int32_t read_i24_le(const uint8_t *p)
 {
     return ((int32_t)p[2] << 24 | (int32_t)p[1] << 16 | (int32_t)p[0] << 8) >> 8;
 }
 
-
 void AP_Beacon_NLINK::update()
 {
     if (uart == nullptr) {
-        return;                       // 没配 SERIALn_PROTOCOL=13
+        return;
     }
 
-    // 关键：一次最多处理 1024 字节，防止 400Hz 任务被长帧拖爆（预算 200µs）
-    uint32_t nbytes = MIN(uart->available(), (uint32_t)1024);
+    // limit the number of bytes processed per call to keep the main loop responsive
+    uint32_t nbytes = MIN(uart->available(), (uint32_t)NLINK_MAX_BYTES_READ);
     while (nbytes-- > 0) {
         const int16_t b = uart->read();
         if (b < 0) {
-            break;                    // 读失败就退出，别死循环
+            break;
         }
-        parse_byte((uint8_t)b);       // 一字节一字节喂给状态机
+        parse_byte((uint8_t)b);
     }
 }
 
@@ -48,30 +53,27 @@ void AP_Beacon_NLINK::parse_byte(uint8_t b)
 {
     switch (_state) {
     case ParseState::HEADER:
-        if (b == 0x55) {
+        if (b == NLINK_FRAME_HEADER) {
             _idx = 0;
-            _header = b;
-            _buf[_idx++] = _header;
+            _buf[_idx++] = b;
             _state = ParseState::FUNC_MARK;
         }
-        
         break;
 
     case ParseState::FUNC_MARK:
-        if (b == 0x01) {
-            _func_mark = b;
-            _buf[_idx++] = _func_mark;
+        if (b == NLINK_FUNC_MARK_TAG0) {
+            _buf[_idx++] = b;
+            _frame_len = NLINK_TAG0_FRAME_LEN;
             _state = ParseState::PAYLOAD;
-            _frame_len = 128; 
-        }
-        else {
-        _state = ParseState::HEADER;    // 不认识就回去重新找帧头
+        } else {
+            // unknown frame, start looking for a header again
+            _state = ParseState::HEADER;
         }
         break;
 
     case ParseState::PAYLOAD:
         _buf[_idx++] = b;
-        if (_idx >= _frame_len) {             // 收满整帧
+        if (_idx >= _frame_len) {
             parse_frame();
             _state = ParseState::HEADER;
         }
@@ -81,34 +83,58 @@ void AP_Beacon_NLINK::parse_byte(uint8_t b)
 
 void AP_Beacon_NLINK::parse_frame()
 {
-    // 1) 先校验：前面所有字节累加，取低 8 位，必须等于最后一字节
+    static_assert(NLINK_TAG0_FRAME_LEN <= sizeof(_buf), "frame does not fit in the receive buffer");
+
+    // the last byte of the frame is the sum of all the preceding bytes
     uint8_t sum = 0;
-    for (uint16_t i = 0; i < _frame_len-1; i++) {
+    for (uint16_t i = 0; i < _frame_len - 1; i++) {
         sum += _buf[i];
     }
     if (sum != _buf[_frame_len - 1]) {
-        return;                        // 校验失败，整帧丢弃
+        return;
     }
 
-    // 2) 再取字段（TAG_FRAME0：pos 在 index 4，int24 小端，单位 mm）
-    if (_header == 0x55 && _func_mark == 0x01) {
-        const float x = read_i24_le(&_buf[4])  * 0.001f;
-        const float y = read_i24_le(&_buf[7])  * 0.001f;
-        const float z = read_i24_le(&_buf[10]) * 0.001f;
-        const float vel_x = read_i24_le(&_buf[13]) * 0.0001f;  
-        const float vel_y = read_i24_le(&_buf[16]) * 0.0001f;   
-        const float vel_z = read_i24_le(&_buf[19]) * 0.0001f;
+    // the tag position is reported in mm in a local ENU frame
+    const Vector3f pos_enu_m {
+        read_i24_le(&_buf[NLINK_TAG0_POS_OFS]) * 0.001f,
+        read_i24_le(&_buf[NLINK_TAG0_POS_OFS + 3]) * 0.001f,
+        read_i24_le(&_buf[NLINK_TAG0_POS_OFS + 6]) * 0.001f
+    };
 
-        // NLink 是右手系(x前/y左/z上?) → 按你的实际标定决定轴向和符号
-        const Vector3f pos_ned { x, y, z };
+    // convert to the NED frame used by the backend
+    const Vector3f pos_ned_m { pos_enu_m.y, pos_enu_m.x, -pos_enu_m.z };
 
-        set_vehicle_position(pos_ned, 0.2f);   // 基类函数，直接用
-        _last_update_ms = AP_HAL::millis();
+    // the position error is reported in cm for the x and y axes
+    const float pos_err_m = MAX(0.1f, Vector2f(_buf[NLINK_TAG0_EOP_OFS],
+                                               _buf[NLINK_TAG0_EOP_OFS + 1]).length() * 0.01f);
+
+    set_vehicle_position(pos_ned_m, pos_err_m);
+
+    // the distance from the tag to each anchor is reported in mm, dis0 .. dis3
+    // correspond to the anchors configured in A1_POS .. A4_POS
+    const uint8_t num_dist = MIN((uint8_t)NLINK_TAG0_NUM_DIST, (uint8_t)AP_BEACON_MAX_BEACONS);
+    for (uint8_t i = 0; i < num_dist; i++) {
+        const float dist_m = read_i24_le(&_buf[NLINK_TAG0_DIST_OFS + i * 3]) * 0.001f;
+        if (!is_positive(dist_m)) {
+            // this anchor is not in range, don't report a distance for it
+            continue;
+        }
+        set_beacon_distance(i, dist_m);
     }
+
+    // the beacon positions come from the A1_POS .. A4_POS parameters
+    update_beacon_positions_from_params();
+
+    _last_update_ms = AP_HAL::millis();
 }
 
 bool AP_Beacon_NLINK::healthy()
 {
+    // no serial port configured or no frame received yet
+    if (uart == nullptr || _last_update_ms == 0) {
+        return false;
+    }
+
     return (AP_HAL::millis() - _last_update_ms) < AP_BEACON_TIMEOUT_MS;
 }
 

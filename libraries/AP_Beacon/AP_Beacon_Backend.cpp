@@ -109,4 +109,18 @@ Vector3f AP_Beacon_Backend::correct_for_orient_yaw(const Vector3f &vector)
     return vec_rotated;
 }
 
+// set the beacon positions from the A1_POS .. A4_POS parameters
+void AP_Beacon_Backend::update_beacon_positions_from_params()
+{
+    const uint8_t num_anchors = constrain_int16(_frontend.anchor_num.get(), 0, AP_BEACON_MAX_BEACONS);
+    if (num_anchors == 0) {
+        return;
+    }
+
+    for (uint8_t instance = 0; instance < num_anchors; instance++) {
+        // position is corrected for the beacon system yaw, as done for the vehicle position
+        set_beacon_position(instance, _frontend.anchor_pos[instance].get());
+    }
+}
+
 #endif  // AP_BEACON_ENABLED

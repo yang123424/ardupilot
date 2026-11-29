@@ -21,6 +21,7 @@
 #include "AP_Beacon_Pozyx.h"
 #include "AP_Beacon_Marvelmind.h"
 #include "AP_Beacon_Nooploop.h"
+#include "AP_Beacon_NLINK.h"
 #include "AP_Beacon_SITL.h"
 
 #include <AP_Common/Location.h>
@@ -38,7 +39,7 @@ const AP_Param::GroupInfo AP_Beacon::var_info[] = {
     // @Param: _TYPE
     // @DisplayName: Beacon based position estimation device type
     // @Description: What type of beacon based position estimation device is connected
-    // @Values: 0:None,1:Pozyx,2:Marvelmind,3:Nooploop,10:SITL
+    // @Values: 0:None,1:Pozyx,2:Marvelmind,3:Nooploop,4:NLink,10:SITL
     // @User: Advanced
     AP_GROUPINFO_FLAGS("_TYPE",    0, AP_Beacon, _type, 0, AP_PARAM_FLAG_ENABLE),
 
@@ -78,6 +79,45 @@ const AP_Param::GroupInfo AP_Beacon::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_ORIENT_YAW", 4, AP_Beacon, orient_yaw, 0),
 
+    // @Param: ANCHOR_NUM
+    // @DisplayName: Number of beacon anchors set from parameters
+    // @Description: Number of beacon anchors whose positions are supplied by the A1_POS to A4_POS parameters. Zero means the anchor positions are supplied by the beacon system. Anchor positions are used to calculate the distance from the vehicle to each anchor and to generate the fence boundary when three or more anchors are defined
+    // @Range: 0 4
+    // @User: Advanced
+    AP_GROUPINFO("ANCHOR_NUM", 5, AP_Beacon, anchor_num, 0),
+
+    // @Param: A1_POS
+    // @DisplayName: Anchor 1 position
+    // @Description: Position of anchor 1 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Units: m
+    // @Vector3Parameter: 1
+    // @User: Advanced
+    AP_GROUPINFO("A1_POS", 6, AP_Beacon, anchor_pos[0], 0),
+
+    // @Param: A2_POS
+    // @DisplayName: Anchor 2 position
+    // @Description: Position of anchor 2 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Units: m
+    // @Vector3Parameter: 1
+    // @User: Advanced
+    AP_GROUPINFO("A2_POS", 7, AP_Beacon, anchor_pos[1], 0),
+
+    // @Param: A3_POS
+    // @DisplayName: Anchor 3 position
+    // @Description: Position of anchor 3 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Units: m
+    // @Vector3Parameter: 1
+    // @User: Advanced
+    AP_GROUPINFO("A3_POS", 8, AP_Beacon, anchor_pos[2], 0),
+
+    // @Param: A4_POS
+    // @DisplayName: Anchor 4 position
+    // @Description: Position of anchor 4 in meters in NED from the beacon system's origin. X is north, Y is east and Z is down
+    // @Units: m
+    // @Vector3Parameter: 1
+    // @User: Advanced
+    AP_GROUPINFO("A4_POS", 9, AP_Beacon, anchor_pos[3], 0),
+
     AP_GROUPEND
 };
 
@@ -110,6 +150,9 @@ void AP_Beacon::init(void)
         break;
     case Type::Nooploop:
         _driver = NEW_NOTHROW AP_Beacon_Nooploop(*this);
+        break;
+    case Type::NLink:
+        _driver = NEW_NOTHROW AP_Beacon_NLINK(*this);
         break;
 #if AP_BEACON_SITL_ENABLED
     case Type::SITL:

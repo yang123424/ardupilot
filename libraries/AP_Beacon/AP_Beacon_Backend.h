@@ -63,6 +63,11 @@ protected:
     // yaw correction methods
     Vector3f correct_for_orient_yaw(const Vector3f &vector);
 
+    // set the beacon positions from the A1_POS .. A4_POS parameters. Backends
+    // whose beacon system does not provide the anchor positions should call
+    // this from update()
+    void update_beacon_positions_from_params();
+
     AP_HAL::UARTDriver *uart;
 };
 
