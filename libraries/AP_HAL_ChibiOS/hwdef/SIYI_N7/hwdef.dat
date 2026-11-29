@@ -236,5 +236,6 @@ define HAL_BATT_VOLT_PIN 16
 define HAL_BATT_CURR_PIN 17
 define HAL_BATT_VOLT_SCALE 18.182
 define HAL_BATT_CURR_SCALE 36.364
+define AP_BEACON_ENABLED 1
 
 ROMFS io_firmware.bin Tools/IO_Firmware/iofirmware_lowpolh.bin
