@@ -19,15 +19,15 @@
 
   GPS 质量怎么判 (为什么不拿 HDOP/VDOP 当主判据, 见文件末尾的说明):
     1. 硬门限: 3D 定位 + 数据新鲜(<1.5s) + 卫星数 >= SCR_USER4
-    2. 主判据: 接收机自报的 sAcc / hAcc, 这两个值本身已经是 DOP x 测距误差的结果
+    2. 主判据: GPS 模块自报的 sAcc / hAcc, 这两个值本身已经是 DOP x 测距误差的结果
     3. 交叉校验: EKF 里 GPS(源 3) 的速度新息 sigma 与绝对新息, 能抓多径/欺骗/位置漂
-    4. HDOP 只在接收机不报 hAcc 时兜底(老的 NMEA 接收机), 并自动过滤 0 / 65535 无效值
-    接收机不报 sAcc 时(纯 NMEA)速度维直接放过, 不会把 GPS 判死导致永远切不回来。
+    4. HDOP 只在 GPS 模块不报 hAcc 时兜底(老的纯 NMEA 模块), 并自动过滤 0 / 65535 无效值
+    GPS 模块不报 sAcc 时(纯 NMEA)速度维直接放过, 不会把 GPS 判死导致永远切不回来。
 
   滞回: 每 100ms 投一票, 连续 20 票(约 2s)才真正切换, 且两次自动切换至少间隔 5s。
         离开 GPS 要判坏, 切回 GPS 要判好, 中间态保持不动(天然双阈值)。
         VIO 不可信时反过来: 只要 GPS 还有 3D 定位就退回 GPS, 精度差也好过没有绝对基准。
-        若接收机自报精度正常但 EKF 新息明确不认可(典型是欺骗/多径), 会把 GPS 隔离 30s,
+        若 GPS 模块自报精度正常但 EKF 新息明确不认可(典型是欺骗/多径), 会把 GPS 隔离 30s,
         期间只算可用不算好; 每复发一次隔离时长翻倍(上限 5 分钟), 避免反复切源;
         隔离期内 VIO 若挂掉, 仍会自动退回 GPS(可用性不受影响)。
 
@@ -48,7 +48,7 @@ local SET_VIO = 1                 -- 次源
 local VOTE_MAX = 20               -- 滞回票数
 local LOOP_MS = 100               -- 主循环周期
 local MIN_DWELL_MS = 5000         -- 两次自动切换的最小间隔, 防止在两侧来回跳
-local INNOV_HOLD_MS = 30000       -- 接收机精度正常但 EKF 新息不认时, GPS 的隔离时长
+local INNOV_HOLD_MS = 30000       -- GPS 模块精度正常但 EKF 新息不认时, GPS 的隔离时长
 local INNOV_HOLD_MAX = 300000     -- 隔离时长上限, 每次复发翻倍, 最长 5 分钟
 
 local RPT_MS = 1000               -- VIO 质量报文周期 (ms)
@@ -218,8 +218,8 @@ local function gps_innov_state()
     return "bad"
 end
 
--- 接收机自报精度正常、EKF 新息却明确不认可 => 之后一段时间只算可用, 不算好
--- 复发一次就翻倍, 避免在这种"接收机骗人"的情况下反复切源
+-- GPS 模块自报精度正常、EKF 新息却明确不认可 => 之后一段时间只算可用, 不算好
+-- 复发一次就翻倍, 避免在"模块自报精度不可信"的情况下反复切源
 local function innov_quarantine()
     if innov_bad_at == 0 then
         return false
@@ -298,7 +298,7 @@ local function gps_quality()
     else
         innov_ok = false
         if last_applied == SET_GPS then
-            innov_bad_at = millis()                -- 接收机没说差, 但 EKF 不认, 记下来
+            innov_bad_at = millis()                -- GPS 模块没说差, 但 EKF 不认, 记下来
             if not innov_quarantined then
                 innov_quarantined = true
                 innov_hold_n = innov_hold_n + 1    -- 复发一次就多隔离一会儿
@@ -414,7 +414,7 @@ local function gps_grade(q)
     return "OK", 6
 end
 
--- GPS 质量报文, 只报接收机自报精度与 EKF 检验比, 不掺 DOP(DOP 是兜底量)
+-- GPS 质量报文, 只报 GPS 模块自报精度与 EKF 检验比, 不掺 DOP(DOP 是兜底量)
 local function report_gps(q, grade, sev)
     local sa = "--"
     if q.sacc ~= nil then
@@ -548,7 +548,7 @@ local function update()
     end
 
     -- 自动切换: 两次切换至少间隔 MIN_DWELL_MS
-    -- (接收机精度好但 EKF 新息一直不认时, 靠这个间隔避免两侧来回跳)
+    -- (GPS 模块精度好但 EKF 新息一直不认时, 靠这个间隔避免两侧来回跳)
     local dwell_ok = (last_switch_ms == 0) or (elapsed_ms(now, last_switch_ms) >= MIN_DWELL_MS)
     if auto_mode and dwell_ok and (target >= 0) and (target ~= last_applied) then
         -- 保护: 切到 VIO 必须 VIO 可信; 切回 GPS 要求 GPS 可用,
@@ -575,7 +575,7 @@ return update()
      velTestRatio/posTestRatio(0.7/1.0) 这些新息检验比, 完全没有 DOP。
   2) u-blox NAV-PVT 与 DroneCAN 里 vdop 直接等于 pdop, 拿不到真实的垂直 DOP;
      想在水平/垂直上分别判, 数据本身就不成立。
-  3) DOP 只是几何因子, 不含测距误差; 接收机 sAcc/hAcc 已经是 DOP x UERE 的成品,
+  3) DOP 只是几何因子, 不含测距误差; GPS 模块的 sAcc/hAcc 已经是 DOP x UERE 的成品,
      有 hAcc 就没有理由再退回去看 DOP。
   4) RTK 固定解时 HDOP 常在 2.5 以上而实际厘米级(DOP 会误杀);
      多径/欺骗时 DOP 可能很漂亮而位置已经偏(DOP 抓不到) —— 后者只有新息能发现。
