@@ -139,64 +139,93 @@ const AP_Param::GroupInfo AP_NavEKF_Source::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_OPTIONS", 16, AP_NavEKF_Source, _options, (int16_t)SourceOptions::FUSE_ALL_VELOCITIES),
 
-    // @Param: AUTO
+    // Automatic source set switching between a GPS set and an ExternalNav set.
+    //
+    // EK3_SRC_AUTO is a bitmask (the leading underscore in the parameter name is
+    // needed because the SRC subgroup prefix is concatenated without one):
+    //   bit 0 (1) Enable                 switch the active source set automatically
+    //   bit 1 (2) AllowSwitchingOnGround also switch while disarmed
+    //   bit 2 (4) QualityReport          send a 1Hz "SRC GPS ..." status text
+    //
+    //   value  enable  onground  report  behaviour
+    //     0      no       -        no    disabled, identical to the original behaviour
+    //     1      yes      no       no    switch only after arming, quiet message panel
+    //     2      no       yes      no    no effect, same as 0
+    //     3      yes      yes      no    switch on ground and in flight, switch messages only
+    //     4      no       no       yes   observe only: 1Hz quality report, never switches
+    //     5      yes      no       yes   switch after arming, full quality report
+    //     6      no       yes      yes   no effect, same as 4
+    //     7      yes      yes      yes   default: everything enabled
+    //
+    // The quality report is sent before the enable check, so value 4 can be used
+    // to watch the receiver and EKF behaviour before enabling the switching.
+    //
+    // Requirements: EKF3 as the active filter, one source set with POSXY set to
+    // GPS and another with POSXY set to ExternalNav. Without both sets configured
+    // nothing is switched and nothing is reported.
+    //
+    // Vehicles that already stored a value keep it: a vehicle upgraded from a
+    // version where the default was 3 must change the value by hand to 7 (or 5)
+    // to see the quality report.
+    //
+    // @Param: _AUTO
     // @DisplayName: Automatic source set switching
-    // @Description: Automatically switches the active source set between a GPS set and an ExternalNav set. Requires one source set with POSXY set to GPS and another with POSXY set to ExternalNav. The decision uses the accuracy reported by the receiver and the EKF innovation consistency, not the dilution of precision.
+    // @Description: Automatically switches the active source set between a GPS set and an ExternalNav set. Bitmask: bit0 enables the automatic switching, bit1 also allows switching while disarmed, bit2 sends a 1Hz quality report. Useful values: 0 disables everything, 1 switches only after arming, 3 switches on ground and in flight without the report, 4 only reports the quality and never switches, 5 switches after arming with the report, 7 is the default and enables everything. Requires EKF3 and one source set with POSXY set to GPS plus another with POSXY set to ExternalNav; without both sets nothing is switched or reported. The decision uses the accuracy reported by the receiver and the EKF innovation consistency, not the dilution of precision.
     // @Bitmask: 0:Enable,1:AllowSwitchingOnGround,2:QualityReport
     // @User: Advanced
-    AP_GROUPINFO("AUTO", 17, AP_NavEKF_Source, _auto_switch, (int8_t)(AUTO_SWITCH_ENABLE | AUTO_SWITCH_ON_GROUND | AUTO_SWITCH_REPORT)),
+    AP_GROUPINFO("_AUTO", 17, AP_NavEKF_Source, _auto_switch, (int8_t)(AUTO_SWITCH_ENABLE | AUTO_SWITCH_ON_GROUND | AUTO_SWITCH_REPORT)),
 
-    // @Param: SAGD
+    // @Param: _SAGD
     // @DisplayName: Auto source switch GPS speed accuracy good
     // @Description: GPS speed accuracy (sAcc) below this value is considered good enough to switch back to the GPS source set. Receivers that do not report a speed accuracy are not limited by this check.
     // @Range: 0.1 5.0
     // @Increment: 0.1
     // @Units: m/s
     // @User: Advanced
-    AP_GROUPINFO("SAGD", 18, AP_NavEKF_Source, _auto_sacc_good, 0.7f),
+    AP_GROUPINFO("_SAGD", 18, AP_NavEKF_Source, _auto_sacc_good, 0.7f),
 
-    // @Param: SABD
+    // @Param: _SABD
     // @DisplayName: Auto source switch GPS speed accuracy bad
     // @Description: GPS speed accuracy (sAcc) above this value makes the GPS source set unusable for automatic switching. Receivers that do not report a speed accuracy are not limited by this check.
     // @Range: 0.1 5.0
     // @Increment: 0.1
     // @Units: m/s
     // @User: Advanced
-    AP_GROUPINFO("SABD", 19, AP_NavEKF_Source, _auto_sacc_bad, 1.5f),
+    AP_GROUPINFO("_SABD", 19, AP_NavEKF_Source, _auto_sacc_bad, 1.5f),
 
-    // @Param: HAGD
+    // @Param: _HAGD
     // @DisplayName: Auto source switch GPS horizontal accuracy good
     // @Description: GPS horizontal accuracy (hAcc) below this value is considered good. Used instead of HDOP when the receiver reports an accuracy.
     // @Range: 0.2 20.0
     // @Increment: 0.1
     // @Units: m
     // @User: Advanced
-    AP_GROUPINFO("HAGD", 20, AP_NavEKF_Source, _auto_hacc_good, 2.5f),
+    AP_GROUPINFO("_HAGD", 20, AP_NavEKF_Source, _auto_hacc_good, 2.5f),
 
-    // @Param: HABD
+    // @Param: _HABD
     // @DisplayName: Auto source switch GPS horizontal accuracy bad
     // @Description: GPS horizontal accuracy (hAcc) above this value makes the GPS source set unusable for automatic switching.
     // @Range: 0.2 50.0
     // @Increment: 0.1
     // @Units: m
     // @User: Advanced
-    AP_GROUPINFO("HABD", 21, AP_NavEKF_Source, _auto_hacc_bad, 5.0f),
+    AP_GROUPINFO("_HABD", 21, AP_NavEKF_Source, _auto_hacc_bad, 5.0f),
 
-    // @Param: SIGMA
+    // @Param: _SIGMA
     // @DisplayName: Auto source switch innovation limit
     // @Description: Maximum normalised velocity innovation for a source to be used by automatic source set switching. A value of 1.0 is the EKF's own rejection gate.
     // @Range: 0.3 3.0
     // @Increment: 0.1
     // @User: Advanced
-    AP_GROUPINFO("SIGMA", 22, AP_NavEKF_Source, _auto_sigma_bad, 1.0f),
+    AP_GROUPINFO("_SIGMA", 22, AP_NavEKF_Source, _auto_sigma_bad, 1.0f),
 
-    // @Param: SATS
+    // @Param: _SATS
     // @DisplayName: Auto source switch minimum satellites
     // @Description: Minimum number of satellites for the GPS source set to be used by automatic source set switching.
     // @Range: 4 12
     // @Increment: 1
     // @User: Advanced
-    AP_GROUPINFO("SATS", 23, AP_NavEKF_Source, _auto_sats_min, 6),
+    AP_GROUPINFO("_SATS", 23, AP_NavEKF_Source, _auto_sats_min, 6),
 
     AP_GROUPEND
 };
