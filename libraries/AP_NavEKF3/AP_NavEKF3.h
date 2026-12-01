@@ -103,6 +103,9 @@ public:
     //returns index of the active source set used
     uint8_t get_active_source_set() const;
 
+    // returns the source set selection object
+    const AP_NavEKF_Source &get_source() const { return sources; }
+
     // reset body axis gyro bias estimates
     void resetGyroBias(void);
 

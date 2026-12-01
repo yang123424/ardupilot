@@ -2,6 +2,8 @@
 
 #include <AP_Param/AP_Param.h>
 
+#include "AP_NavEKF_SourceMonitor.h"
+
 #define AP_NAKEKF_SOURCE_SET_MAX 3  // three sets of sources
 
 class AP_NavEKF_Source
@@ -112,6 +114,24 @@ public:
     // returns active source set 
     uint8_t get_active_source_set() const;
 
+    // automatic switching between a GPS and an ExternalNav source set
+
+    // true if automatic source set switching is enabled
+    bool auto_switch_enabled() const;
+
+    // true if automatic switching is allowed while disarmed
+    bool auto_switch_on_ground() const;
+
+    // true if the 1Hz source quality status text is enabled
+    bool auto_switch_report_enabled() const;
+
+    // thresholds used by the automatic source set switching
+    AP_NavEKF_SourceMonitor::Thresholds auto_thresholds() const;
+
+    // find one source set using GPS and one using ExternalNav.
+    // returns false when either is not configured
+    bool find_auto_switch_sets(uint8_t &gps_set, uint8_t &extnav_set) const;
+
     static const struct AP_Param::GroupInfo var_info[];
 
 private:
@@ -129,6 +149,20 @@ private:
     bool option_is_set(SourceOptions option) const { return (_options.get() & int16_t(option)) != 0; }
 
     AP_Int16 _options;      // source options bitmask
+
+    // automatic source set switching (GPS <-> ExternalNav)
+    enum AutoSwitchBits : uint8_t {
+        AUTO_SWITCH_ENABLE    = (1U << 0),  // enable automatic source set switching
+        AUTO_SWITCH_ON_GROUND = (1U << 1),  // allow automatic switching while disarmed
+        AUTO_SWITCH_REPORT    = (1U << 2),  // send the 1Hz source quality status text
+    };
+    AP_Int8  _auto_switch;
+    AP_Float _auto_sacc_good;   // m/s
+    AP_Float _auto_sacc_bad;    // m/s
+    AP_Float _auto_hacc_good;   // m
+    AP_Float _auto_hacc_bad;    // m
+    AP_Float _auto_sigma_bad;   // normalised velocity innovation
+    AP_Int8  _auto_sats_min;    // minimum number of satellites
 
     uint8_t active_source_set; // index of active source set
     bool _configured; // true once configured has returned true

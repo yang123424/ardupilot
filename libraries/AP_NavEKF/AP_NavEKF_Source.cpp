@@ -139,6 +139,65 @@ const AP_Param::GroupInfo AP_NavEKF_Source::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_OPTIONS", 16, AP_NavEKF_Source, _options, (int16_t)SourceOptions::FUSE_ALL_VELOCITIES),
 
+    // @Param: AUTO
+    // @DisplayName: Automatic source set switching
+    // @Description: Automatically switches the active source set between a GPS set and an ExternalNav set. Requires one source set with POSXY set to GPS and another with POSXY set to ExternalNav. The decision uses the accuracy reported by the receiver and the EKF innovation consistency, not the dilution of precision.
+    // @Bitmask: 0:Enable,1:AllowSwitchingOnGround,2:QualityReport
+    // @User: Advanced
+    AP_GROUPINFO("AUTO", 17, AP_NavEKF_Source, _auto_switch, (int8_t)(AUTO_SWITCH_ENABLE | AUTO_SWITCH_ON_GROUND | AUTO_SWITCH_REPORT)),
+
+    // @Param: SAGD
+    // @DisplayName: Auto source switch GPS speed accuracy good
+    // @Description: GPS speed accuracy (sAcc) below this value is considered good enough to switch back to the GPS source set. Receivers that do not report a speed accuracy are not limited by this check.
+    // @Range: 0.1 5.0
+    // @Increment: 0.1
+    // @Units: m/s
+    // @User: Advanced
+    AP_GROUPINFO("SAGD", 18, AP_NavEKF_Source, _auto_sacc_good, 0.7f),
+
+    // @Param: SABD
+    // @DisplayName: Auto source switch GPS speed accuracy bad
+    // @Description: GPS speed accuracy (sAcc) above this value makes the GPS source set unusable for automatic switching. Receivers that do not report a speed accuracy are not limited by this check.
+    // @Range: 0.1 5.0
+    // @Increment: 0.1
+    // @Units: m/s
+    // @User: Advanced
+    AP_GROUPINFO("SABD", 19, AP_NavEKF_Source, _auto_sacc_bad, 1.5f),
+
+    // @Param: HAGD
+    // @DisplayName: Auto source switch GPS horizontal accuracy good
+    // @Description: GPS horizontal accuracy (hAcc) below this value is considered good. Used instead of HDOP when the receiver reports an accuracy.
+    // @Range: 0.2 20.0
+    // @Increment: 0.1
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("HAGD", 20, AP_NavEKF_Source, _auto_hacc_good, 2.5f),
+
+    // @Param: HABD
+    // @DisplayName: Auto source switch GPS horizontal accuracy bad
+    // @Description: GPS horizontal accuracy (hAcc) above this value makes the GPS source set unusable for automatic switching.
+    // @Range: 0.2 50.0
+    // @Increment: 0.1
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("HABD", 21, AP_NavEKF_Source, _auto_hacc_bad, 5.0f),
+
+    // @Param: SIGMA
+    // @DisplayName: Auto source switch innovation limit
+    // @Description: Maximum normalised velocity innovation for a source to be used by automatic source set switching. A value of 1.0 is the EKF's own rejection gate.
+    // @Range: 0.3 3.0
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("SIGMA", 22, AP_NavEKF_Source, _auto_sigma_bad, 1.0f),
+
+    // @Param: SATS
+    // @DisplayName: Auto source switch minimum satellites
+    // @Description: Minimum number of satellites for the GPS source set to be used by automatic source set switching.
+    // @Range: 4 12
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("SATS", 23, AP_NavEKF_Source, _auto_sats_min, 6),
+
     AP_GROUPEND
 };
 
@@ -559,6 +618,68 @@ bool AP_NavEKF_Source::wheel_encoder_enabled(void) const
 uint8_t AP_NavEKF_Source::get_active_source_set() const
 {
     return active_source_set;
+}
+
+// true if automatic source set switching is enabled
+bool AP_NavEKF_Source::auto_switch_enabled() const
+{
+    return (_auto_switch.get() & (int8_t)AUTO_SWITCH_ENABLE) != 0;
+}
+
+// true if automatic switching is allowed while disarmed
+bool AP_NavEKF_Source::auto_switch_on_ground() const
+{
+    return (_auto_switch.get() & (int8_t)AUTO_SWITCH_ON_GROUND) != 0;
+}
+
+// true if the 1Hz source quality status text is enabled
+bool AP_NavEKF_Source::auto_switch_report_enabled() const
+{
+    return (_auto_switch.get() & (int8_t)AUTO_SWITCH_REPORT) != 0;
+}
+
+// thresholds used by the automatic source set switching
+AP_NavEKF_SourceMonitor::Thresholds AP_NavEKF_Source::auto_thresholds() const
+{
+    AP_NavEKF_SourceMonitor::Thresholds thr {};
+    thr.sacc_good = _auto_sacc_good;
+    thr.sacc_bad = _auto_sacc_bad;
+    thr.hacc_good = _auto_hacc_good;
+    thr.hacc_bad = _auto_hacc_bad;
+    thr.sigma_bad = _auto_sigma_bad;
+    thr.sats_min = _auto_sats_min;
+
+    // bad thresholds must be above the good thresholds for the hysteresis to work
+    if (thr.sacc_bad <= thr.sacc_good) {
+        thr.sacc_bad = thr.sacc_good * 2.0f;
+    }
+    if (thr.hacc_bad <= thr.hacc_good) {
+        thr.hacc_bad = thr.hacc_good * 2.0f;
+    }
+    thr.sats_min = constrain_int16(thr.sats_min, 4, 12);
+    return thr;
+}
+
+// find one source set using GPS and one using ExternalNav
+bool AP_NavEKF_Source::find_auto_switch_sets(uint8_t &gps_set, uint8_t &extnav_set) const
+{
+    int8_t gps = -1;
+    int8_t extnav = -1;
+    for (uint8_t i = 0; i < AP_NAKEKF_SOURCE_SET_MAX; i++) {
+        const SourceXY src = SourceXY(_source_set[i].posxy.get());
+        if ((src == SourceXY::GPS) && (gps < 0)) {
+            gps = i;
+        }
+        if ((src == SourceXY::EXTNAV) && (extnav < 0)) {
+            extnav = i;
+        }
+    }
+    if ((gps < 0) || (extnav < 0) || (gps == extnav)) {
+        return false;
+    }
+    gps_set = gps;
+    extnav_set = extnav;
+    return true;
 }
 
 // return true if GPS yaw is enabled on any source

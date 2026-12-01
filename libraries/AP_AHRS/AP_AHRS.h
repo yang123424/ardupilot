@@ -29,6 +29,7 @@
 #include <AP_NavEKF2/AP_NavEKF2.h>
 #include <AP_NavEKF3/AP_NavEKF3.h>
 #include <AP_NavEKF/AP_Nav_Common.h>              // definitions shared by inertial and ekf nav filters
+#include <AP_NavEKF/AP_NavEKF_SourceMonitor.h>       // automatic source set switching
 
 #include "AP_AHRS_DCM.h"
 #include "AP_AHRS_SIM.h"
@@ -765,6 +766,17 @@ private:
 #if HAL_NAVEKF3_AVAILABLE
     bool _ekf3_started;
     void update_EKF3(void);
+
+    // automatic switching between a GPS and an ExternalNav source set
+    void update_source_switch(void);
+    void send_source_report(const SourceQualitySample &gps_s, const SourceQualitySample &extnav_s,
+                            const SourceQuality &gps_q, uint8_t active_set);
+    void sample_gps_quality(SourceQualitySample &s, bool active);
+    void sample_extnav_quality(SourceQualitySample &s, bool active);
+    AP_NavEKF_SourceMonitor _source_monitor;
+    uint32_t _last_source_check_ms {0};
+    uint32_t _last_source_report_ms {0};
+    bool _applying_auto_source {false};
 #endif
 
     // rotation from vehicle body to NED frame

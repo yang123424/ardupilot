@@ -43,6 +43,9 @@
 #include <SITL/SITL.h>
 #endif
 #include <AP_NavEKF3/AP_NavEKF3_feature.h>
+#if HAL_VISUALODOM_ENABLED
+#include <AP_VisualOdom/AP_VisualOdom.h>
+#endif
 
 #define ATTITUDE_CHECK_THRESH_ROLL_PITCH_RAD radians(10)
 #define ATTITUDE_CHECK_THRESH_YAW_RAD radians(20)
@@ -425,6 +428,11 @@ void AP_AHRS::update(bool skip_ins_update)
         update_EKF2();
 #endif
     }
+
+#if HAL_NAVEKF3_AVAILABLE
+    // automatic switching between GPS and ExternalNav source sets
+    update_source_switch();
+#endif
 
 #if AP_MODULE_SUPPORTED
     // call AHRS_update hook if any
@@ -3391,6 +3399,10 @@ void AP_AHRS::request_yaw_reset(void)
 void AP_AHRS::set_posvelyaw_source_set(AP_NavEKF_Source::SourceSetSelection source_set_idx)
 {
 #if HAL_NAVEKF3_AVAILABLE
+    if (!_applying_auto_source) {
+        // a pilot or script commanded change suppresses automatic switching for a while
+        _source_monitor.note_manual_switch(AP_HAL::millis());
+    }
     EKF3.setPosVelYawSourceSet((uint8_t)source_set_idx);
 #endif
 }
@@ -3405,6 +3417,238 @@ uint8_t AP_AHRS::get_posvelyaw_source_set() const
 #endif   
 }
 
+#if HAL_NAVEKF3_AVAILABLE
+namespace {
+// automatic source set switching
+constexpr uint32_t SOURCE_SWITCH_CHECK_MS = 100;    // 10Hz decision rate
+constexpr uint32_t GPS_STALE_MS = 1500;             // AP_GPS waits 4s before reporting NO_FIX
+constexpr uint32_t SOURCE_REPORT_MS = 1000;         // 1Hz source quality status text
+
+// fill in the innovation statistics from the EKF data for one source
+void fill_innovations(const Vector3f &innovations, const Vector3f &variances, SourceQualitySample &s)
+{
+    s.innov_available = true;
+    s.innov_sigma = 0.0f;
+    s.innov_max = 0.0f;
+    for (uint8_t i = 0; i < 3; i++) {
+        const float var = MAX(variances[i], 1.0e-6f);
+        const float innov = fabsf(innovations[i]);
+        s.innov_sigma = MAX(s.innov_sigma, innov / sqrtf(var));
+        s.innov_max = MAX(s.innov_max, innov);
+    }
+}
+
+// receiver reported accuracy is only used when it is sane: a non finite, zero,
+// negative or absurdly large value is treated as "not reported"
+constexpr float MAX_ACCURACY = 1.0e4f;
+
+bool sane_accuracy(float accuracy)
+{
+    return isfinite(accuracy) && (accuracy > 0.0f) && (accuracy <= MAX_ACCURACY);
+}
+
+// grade shown in the 1Hz source report
+const char *source_quality_name(const SourceQuality &q, bool have_fix)
+{
+    if (!have_fix) {
+        return "NOFIX";
+    }
+    if (!q.usable) {
+        return "BAD";
+    }
+    if (!q.good) {
+        return "DEG";
+    }
+    return "OK";
+}
+}  // namespace
+
+// sample the GPS quality for the automatic source set switching
+void AP_AHRS::sample_gps_quality(SourceQualitySample &s, bool active)
+{
+    const AP_GPS &gps = AP::gps();
+    const uint8_t instance = gps.primary_sensor();
+
+    s = SourceQualitySample{};
+    s.active = active;
+    s.valid_position = gps.status(instance) >= AP_GPS::GPS_OK_FIX_3D;
+    s.sats = gps.num_sats(instance);
+
+    const uint32_t last_fix_ms = gps.last_fix_time_ms(instance);
+    s.fresh = (last_fix_ms != 0) && ((AP_HAL::millis() - last_fix_ms) < GPS_STALE_MS);
+
+    float accuracy;
+    if (gps.speed_accuracy(instance, accuracy) && sane_accuracy(accuracy)) {
+        s.have_sacc = true;
+        s.sacc = accuracy;
+    }
+    if (gps.horizontal_accuracy(instance, accuracy) && sane_accuracy(accuracy)) {
+        s.have_hacc = true;
+        s.hacc = accuracy;
+    }
+    if (gps.vertical_accuracy(instance, accuracy) && sane_accuracy(accuracy)) {
+        s.have_vacc = true;
+        s.vacc = accuracy;
+    }
+
+    // HDOP is only used when the receiver reports no horizontal accuracy. It is
+    // scaled by 100 and GPS_UNKNOWN_DOP means the receiver has no DOP at all
+    const uint16_t hdop = gps.get_hdop(instance);
+    if ((hdop > 0) && (hdop < 60000)) {
+        s.have_hdop = true;
+        s.hdop = hdop * 0.01f;
+    }
+
+    Vector3f innovations;
+    Vector3f variances;
+    if (get_vel_innovations_and_variances_for_source(uint8_t(AP_NavEKF_Source::SourceXY::GPS), innovations, variances)) {
+        fill_innovations(innovations, variances, s);
+    }
+}
+
+// sample the ExternalNav quality for the automatic source set switching
+void AP_AHRS::sample_extnav_quality(SourceQualitySample &s, bool active)
+{
+    s = SourceQualitySample{};
+    s.active = active;
+    s.valid_position = true;
+    s.fresh = true;
+
+#if HAL_VISUALODOM_ENABLED
+    const auto *vo = AP::visualodom();
+    if (vo != nullptr) {
+        s.present = vo->healthy();
+    }
+#endif
+
+    Vector3f innovations;
+    Vector3f variances;
+    if (get_vel_innovations_and_variances_for_source(uint8_t(AP_NavEKF_Source::SourceXY::EXTNAV), innovations, variances)) {
+        fill_innovations(innovations, variances, s);
+    }
+}
+
+// run the automatic source set switching
+void AP_AHRS::update_source_switch(void)
+{
+    const uint32_t now_ms = AP_HAL::millis();
+    if ((now_ms - _last_source_check_ms) < SOURCE_SWITCH_CHECK_MS) {
+        return;
+    }
+    _last_source_check_ms = now_ms;
+
+    // source sets are only supported by EKF3
+    if (_ekf_type != EKFType::THREE) {
+        return;
+    }
+
+    const AP_NavEKF_Source &sources = EKF3.get_source();
+
+    uint8_t gps_set;
+    uint8_t extnav_set;
+    if (!sources.find_auto_switch_sets(gps_set, extnav_set)) {
+        return;
+    }
+
+    const uint8_t active_set = get_posvelyaw_source_set();
+    if ((active_set != gps_set) && (active_set != extnav_set)) {
+        return;
+    }
+
+    SourceQualitySample gps_sample;
+    SourceQualitySample extnav_sample;
+    sample_gps_quality(gps_sample, active_set == gps_set);
+    sample_extnav_quality(extnav_sample, active_set == extnav_set);
+
+    const AP_NavEKF_SourceMonitor::Thresholds thr = sources.auto_thresholds();
+    const SourceQuality gps_quality = _source_monitor.evaluate_gps(gps_sample, thr, now_ms);
+    const SourceQuality extnav_quality = AP_NavEKF_SourceMonitor::evaluate_extnav(extnav_sample, thr);
+
+    // 1Hz status text so the source quality can be watched without a script
+    if (sources.auto_switch_report_enabled() && ((now_ms - _last_source_report_ms) >= SOURCE_REPORT_MS)) {
+        _last_source_report_ms = now_ms;
+        send_source_report(gps_sample, extnav_sample, gps_quality, active_set);
+    }
+
+    // automatic switching is independent of the report
+    if (!sources.auto_switch_enabled()) {
+        return;
+    }
+    if (!sources.auto_switch_on_ground() && !hal.util->get_soft_armed()) {
+        return;
+    }
+
+    const int8_t target = _source_monitor.update(active_set, gps_set, extnav_set, gps_quality, extnav_quality, now_ms);
+    if (target < 0) {
+        return;
+    }
+
+    _applying_auto_source = true;
+    set_posvelyaw_source_set((AP_NavEKF_Source::SourceSetSelection)target);
+    _applying_auto_source = false;
+#if HAL_GCS_ENABLED
+    GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "EKF source set %u (auto)", uint8_t(target) + 1);
+#endif
+}
+
+// 1Hz status text describing the quality of both source sets, eg:
+//   SRC GPS OK sa0.35 ha1.20 n12 ek0.08 V0.12 S2
+//   SRC GPS NOFIX n0
+// accuracy fields the receiver does not report are shown as "--"
+void AP_AHRS::send_source_report(const SourceQualitySample &gps_s, const SourceQualitySample &extnav_s,
+                                 const SourceQuality &gps_q, uint8_t active_set)
+{
+    char buf[51];
+
+    // without a 3D fix the accuracy fields are meaningless
+    if (!gps_s.valid_position) {
+        hal.util->snprintf(buf, sizeof(buf), "SRC GPS NOFIX n%u", unsigned(gps_s.sats));
+    } else {
+        char sacc[8] = "--";
+        char hacc[8] = "--";
+        if (gps_s.have_sacc) {
+            hal.util->snprintf(sacc, sizeof(sacc), "%.2f", (double)gps_s.sacc);
+        }
+        if (gps_s.have_hacc) {
+            hal.util->snprintf(hacc, sizeof(hacc), "%.2f", (double)gps_s.hacc);
+        }
+
+        // EKF test ratio, 1.0 is the measurement rejection gate
+        float vel_var = 0.0f;
+        float pos_var = 0.0f;
+        float hgt_var = 0.0f;
+        float tas_var = 0.0f;
+        Vector3f mag_var;
+        float ek = 0.0f;
+        if (get_variances(vel_var, pos_var, hgt_var, mag_var, tas_var)) {
+            ek = MAX(vel_var, MAX(pos_var, hgt_var));
+        }
+
+        if (extnav_s.innov_available) {
+            hal.util->snprintf(buf, sizeof(buf), "SRC GPS %s sa%s ha%s n%u ek%.2f V%.2f S%u",
+                               source_quality_name(gps_q, true), sacc, hacc, unsigned(gps_s.sats),
+                               (double)ek, (double)extnav_s.innov_sigma, unsigned(active_set) + 1);
+        } else {
+            hal.util->snprintf(buf, sizeof(buf), "SRC GPS %s sa%s ha%s n%u ek%.2f S%u",
+                               source_quality_name(gps_q, true), sacc, hacc, unsigned(gps_s.sats),
+                               (double)ek, unsigned(active_set) + 1);
+        }
+
+        // vertical accuracy is only of interest when it is poor, and only when
+        // there is room left in the 50 character status text
+        if (gps_s.have_vacc && (gps_s.vacc > 7.5f)) {
+            const size_t len = strlen(buf);
+            if (len + 7 < sizeof(buf)) {
+                hal.util->snprintf(buf + len, sizeof(buf) - len, " va%.1f", (double)gps_s.vacc);
+            }
+        }
+    }
+
+#if HAL_GCS_ENABLED
+    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "%s", buf);
+#endif
+}
+#endif  // HAL_NAVEKF3_AVAILABLE
 void AP_AHRS::Log_Write()
 {
 #if HAL_NAVEKF2_AVAILABLE
