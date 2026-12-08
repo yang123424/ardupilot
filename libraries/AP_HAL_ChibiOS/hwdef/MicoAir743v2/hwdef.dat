@@ -21,6 +21,11 @@ FLASH_RESERVE_START_KB 128
 define HAL_STORAGE_SIZE 32768
 STORAGE_FLASH_PAGE 14
 
+# enable beacon based position estimation. This board has exactly 2048KB of
+# flash, which is at (not above) the ">2048KB" default cutoff used by
+# AP_Beacon_config.h, so AP_BEACON_ENABLED must be turned on explicitly here
+define AP_BEACON_ENABLED 1
+
 # default to all pins low to avoid ESD issues
 DEFAULTGPIO OUTPUT LOW PULLDOWN
 
@@ -166,7 +171,6 @@ define DEFAULT_SERIAL8_BAUD 115
 # setup for OSD
 define OSD_ENABLED 1
 define HAL_OSD_TYPE_DEFAULT 1
-define AP_BEACON_ENABLED 1
 ROMFS_WILDCARD libraries/AP_OSD/fonts/font*.bin
 
 # setup for BF migration
