@@ -145,9 +145,6 @@ private:
     AP_Int16 tag_yaw_offset;    // deg, direction of the pos->yaw tag vector in the body frame
     AP_Float tag_sep;           // m, nominal distance between the two tags
 
-    // anchor positions in meters in NED from the beacon system's origin, used by
-    // backends whose beacon system does not provide the anchor positions
-    AP_Vector3f anchor_pos[AP_BEACON_MAX_BEACONS];
 
     // external references
     AP_Beacon_Backend *_driver;
