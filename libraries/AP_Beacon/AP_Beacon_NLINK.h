@@ -38,6 +38,24 @@ private:
     void parse_byte(uint8_t b);
     void parse_frame();
 
+    // dual tag heading
+    void update_tag_yaw(uint8_t tag_id, const Vector3f &pos_ned, float pos_err_m);
+    void compute_and_send_yaw(float pos_err_m);
+
+    struct TagSample {
+        Vector3f pos_ned;       // beacon frame, before BCN_ORIENT_YAW is applied
+        uint32_t last_ms;
+        bool valid;
+    };
+
+    // [0] = position/range tag, [1] = heading tag
+    TagSample _tags[2];
+
+    float _yaw_filt;            // filtered heading, radians
+    bool _yaw_valid;
+    uint32_t _yaw_send_ms;
+    uint32_t _last_warn_ms;
+
     enum class ParseState : uint8_t {
         HEADER = 0,
         FUNC_MARK,
@@ -45,10 +63,10 @@ private:
     };
 
     ParseState _state = ParseState::HEADER;
-    uint16_t _frame_len;
-    uint16_t _idx;
+    uint16_t _frame_len = 0;
+    uint16_t _idx = 0;
     uint8_t _buf[128];
-    uint32_t _last_update_ms;
+    uint32_t _last_update_ms = 0;
 };
 
 #endif  // AP_BEACON_NLINK_ENABLED

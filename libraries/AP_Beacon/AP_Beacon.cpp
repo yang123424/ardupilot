@@ -118,6 +118,45 @@ const AP_Param::GroupInfo AP_Beacon::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_A4_POS", 9, AP_Beacon, anchor_pos[3], 0),
 
+    // @Param: _TAG_YAW_ENABLE
+    // @DisplayName: Calculate heading from two tags
+    // @Description: Use the vector between two tags to calculate vehicle heading. Only used when BCN_TYPE is 4 (NLink). The position and range measurements are taken from the tag selected by BCN_TAG_POS_ID
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("_TAG_YAW_ENABLE", 10, AP_Beacon, tag_yaw_enable, 0),
+
+    // @Param: _TAG_POS_ID
+    // @DisplayName: Tag id used for position
+    // @Description: Id of the tag that supplies the vehicle position and the range measurements. Only used when BCN_TAG_YAW_ENABLE is 1
+    // @Range: 0 120
+    // @User: Advanced
+    AP_GROUPINFO("_TAG_POS_ID", 11, AP_Beacon, tag_pos_id, 0),
+
+    // @Param: _TAG_YAW_ID
+    // @DisplayName: Tag id used for heading
+    // @Description: Id of the second tag whose position relative to the first tag gives the vehicle heading. Only used when BCN_TAG_YAW_ENABLE is 1
+    // @Range: 0 120
+    // @User: Advanced
+    AP_GROUPINFO("_TAG_YAW_ID", 12, AP_Beacon, tag_yaw_id, 1),
+
+    // @Param: _TAG_YAW_OFS
+    // @DisplayName: Tag baseline mounting angle
+    // @Description: Direction of the vector from the position tag to the heading tag, measured clockwise from the vehicle's forward axis. Use 0 when the heading tag is in front of the position tag, 180 when it is behind
+    // @Units: deg
+    // @Range: -180 180
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("_TAG_YAW_OFS", 13, AP_Beacon, tag_yaw_offset, 0),
+
+    // @Param: _TAG_SEP
+    // @DisplayName: Distance between the two tags
+    // @Description: Nominal distance between the two tags in meters. Used to reject an invalid tag pairing and to scale the heading accuracy
+    // @Units: m
+    // @Range: 0.1 5.0
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("_TAG_SEP", 14, AP_Beacon, tag_sep, 1.0f),
+
     AP_GROUPEND
 };
 

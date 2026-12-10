@@ -138,6 +138,17 @@ private:
     // backends whose beacon system does not provide the anchor positions
     AP_Vector3f anchor_pos[AP_BEACON_MAX_BEACONS];
 
+    // dual tag heading (backends that can report more than one tag)
+    AP_Int8 tag_yaw_enable;     // 0:disabled, 1:use two tags for heading
+    AP_Int8 tag_pos_id;         // tag id used for position and range measurements
+    AP_Int8 tag_yaw_id;         // tag id used only for the heading
+    AP_Int16 tag_yaw_offset;    // deg, direction of the pos->yaw tag vector in the body frame
+    AP_Float tag_sep;           // m, nominal distance between the two tags
+
+    // anchor positions in meters in NED from the beacon system's origin, used by
+    // backends whose beacon system does not provide the anchor positions
+    AP_Vector3f anchor_pos[AP_BEACON_MAX_BEACONS];
+
     // external references
     AP_Beacon_Backend *_driver;
 

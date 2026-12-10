@@ -613,6 +613,9 @@ AP_HW_Accton_Godwit_GFF4             7121
 AP_HW_Accton_Godwit_GFH7             7122
 
 # please fill gaps in the above ranges rather than adding past ID #7199
+# local/private board (not upstream): ID taken from an unallocated gap, not a vendor block
+YJHBOARD                               3300
+
 
 
 # OpenDroneID enabled boards. Use 10000 + the base board ID
