@@ -292,6 +292,17 @@ define HAL_GPIO_A_LED_PIN 90
 define HAL_GPIO_B_LED_PIN 91
 define HAL_GPIO_LED_ON 1
 
+# 【双灯通知后端】A=LED1(红) / B=LED2(蓝)。
+#   注意：不写这一行，AP_Notify 根本不会实例化板载 LED 后端
+#   （AP_Notify_config.h 里 AP_NOTIFY_GPIO_LED_2_ENABLED 默认 0），
+#   两颗 LED 在固件里是“死”的 —— 上一版交付就是这个状态（ELF 里连
+#   AP_BoardLED2 符号都没有），所以本次必须显式打开。
+define AP_NOTIFY_GPIO_LED_2_ENABLED 1
+
+# 自定义灯语：AP_BoardLED2.cpp 里用本板专属的 8 状态状态机替换原厂图案
+#   （红蓝交替/红慢/蓝慢/蓝常亮/蓝双闪/红双闪/红常亮/红快闪）。
+define AP_BOARD_LED2_CUSTOM 1
+
 
 # ---------------------------------------------------------------------------
 # 17. I2C：I2C_ORDER 的第 n 项 = BARO/COMPASS 行里的 I2C:<n>:

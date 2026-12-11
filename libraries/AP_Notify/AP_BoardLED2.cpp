@@ -24,6 +24,17 @@
 
 #include "AP_Notify.h"
 
+// 自定义双灯灯语开关：默认 0（保持原厂图案），只有 hwdef.dat 里显式
+// define AP_BOARD_LED2_CUSTOM 1 的板子才会编进本文件的新状态机。
+#ifndef AP_BOARD_LED2_CUSTOM
+#define AP_BOARD_LED2_CUSTOM 0
+#endif
+
+#if AP_BOARD_LED2_CUSTOM
+#include <AP_HAL/AP_HAL.h>
+#include "AP_BoardLED2_patterns.h"
+#endif
+
 static_assert((HAL_GPIO_A_LED_PIN != HAL_GPIO_B_LED_PIN), "Duplicate LED assignments detected");
 
 extern const AP_HAL::HAL& hal;
@@ -43,6 +54,57 @@ bool AP_BoardLED2::init(void)
     arm_counter = 0;
     return true;
 }
+
+#if AP_BOARD_LED2_CUSTOM
+
+/*
+  自定义灯语（yjhboard）：8 状态状态机，A = 红灯、B = 蓝灯
+
+  状态判定与闪烁图案都在 AP_BoardLED2_patterns.h 里（纯逻辑，可主机测试），
+  这里只做两件事：把 AP_Notify::flags 填进 Inputs、把 red/blue 写到 GPIO。
+  调用频率 50Hz，实际输出按 60ms 的 tick 更新（16.67Hz），与图案表一致。
+ */
+void AP_BoardLED2::update(void)
+{
+    BoardLEDPatterns::Inputs in {};
+
+    // 初始化 / 校准类
+    in.initialising        = AP_Notify::flags.initialising;
+    in.gyro_calibrated     = AP_Notify::flags.gyro_calibrated;
+    in.compass_cal_running = AP_Notify::flags.compass_cal_running;
+    in.temp_cal_running    = AP_Notify::flags.temp_cal_running;
+    in.save_trim           = AP_Notify::flags.save_trim;
+    in.esc_calibration     = AP_Notify::flags.esc_calibration;
+
+    // 故障保护类
+    in.failsafe_battery    = AP_Notify::flags.failsafe_battery;
+    in.failsafe_radio      = AP_Notify::flags.failsafe_radio;
+    in.failsafe_gcs        = AP_Notify::flags.failsafe_gcs;
+    in.failsafe_ekf        = AP_Notify::flags.failsafe_ekf;
+
+    // 解锁 / pre-arm / GPS 类
+    in.armed               = AP_Notify::flags.armed;
+    in.ekf_bad             = AP_Notify::flags.ekf_bad;
+    in.pre_arm_check       = AP_Notify::flags.pre_arm_check;
+    in.pre_arm_gps_check   = AP_Notify::flags.pre_arm_gps_check;
+    in.gps_status          = AP_Notify::flags.gps_status;
+    in.flight_mode         = AP_Notify::flags.flight_mode;
+
+    const BoardLEDPatterns::State state = BoardLEDPatterns::select(in);
+
+    // tick = 60ms；32 位单调计数，避免原厂 8 位计数器的回绕问题
+    const uint32_t tick = AP_HAL::millis() / BoardLEDPatterns::TICK_MS;
+
+    bool red = false;
+    bool blue = false;
+    BoardLEDPatterns::leds(state, tick, red, blue);
+
+    // 本板高电平点亮（hwdef: HAL_GPIO_LED_ON 1），重复写入是幂等的
+    hal.gpio->write(HAL_GPIO_A_LED_PIN, red ? HAL_GPIO_LED_ON : HAL_GPIO_LED_OFF);
+    hal.gpio->write(HAL_GPIO_B_LED_PIN, blue ? HAL_GPIO_LED_ON : HAL_GPIO_LED_OFF);
+}
+
+#else   // AP_BOARD_LED2_CUSTOM
 
 /*
   main update function called at 50Hz
@@ -266,5 +328,7 @@ void AP_BoardLED2::update(void)
             break;        
     }
 }
+
+#endif  // AP_BOARD_LED2_CUSTOM
 
 #endif  // AP_NOTIFY_GPIO_LED_2_ENABLED
