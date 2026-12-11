@@ -1,0 +1,141 @@
+# ---------------------------------------------------------------------------
+# yjhboard（STM32H743VGT6 / LQFP100 / 1MB Flash）—— 板级默认参数
+#
+# 放置位置：libraries/AP_HAL_ChibiOS/hwdef/yjhboard/defaults.parm
+#            （必须与 hwdef.dat 同目录，编译时自动发现）
+#
+# 生效机制（ArduPilot 主干，证据：_work/analysis/hwdef_guide.md 10.1）：
+#   1. chibios_hwdef.py 编译时发现同目录的 defaults.parm（:2755-2778），
+#      @include 展开后写成 processed_defaults.parm 并打进 ROMFS（:3076），
+#      同时生成 AP_PARAM_DEFAULTS_FILE_PARSING_ENABLED 1（:2531-2534）；
+#   2. 固件启动（参数区为空 / 执行「恢复默认参数」）时按本文件初始化；
+#   3. 语法：每行「参数名 值」，# 之后是注释；不要用逗号分隔（历史写法已废弃，
+#      hwdef/CubeGreen-solo/defaults.parm:135 的 `SERIAL4_PROTOCOL,1` 不要模仿）。
+#
+# 分工（hwdef_guide.md 10.3）：
+#   - 串口协议/波特率只在本文件定义；hwdef.dat 里【不写】
+#     define DEFAULT_SERIALn_PROTOCOL / _BAUD，避免同一参数两处定义；
+#   - 电池分压比由 hwdef.dat 的 HAL_BATT_VOLT_SCALE 11.0 给编译期默认值，
+#     本文件不重复写 BATT_VOLT_MULT（那会变成两处不一致，见 README 第 5 节）；
+#   - 定时器/DMA 相关只由 hwdef.dat 决定，本文件不涉及。
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 0. 板载安装方向：pitch 180°（按项目要求写死为板级默认值）
+# ---------------------------------------------------------------------------
+# ArduPilot 4.6.3 的 AHRS_ORIENTATION 枚举（源码：libraries/AP_AHRS/AP_AHRS.cpp，
+#   AP_GROUPINFO("ORIENTATION", 9, AP_AHRS, _board_orientation, 0) 上方的 @Values）：
+#   11:Yaw135Roll180, 12:Pitch180, 13:Yaw225Roll180 ...
+#   => pitch 180° 的正确值是 12，不是 10（10 是 Yaw90Roll180）。
+#
+# 作用范围：AHRS 把「板体坐标系」整体旋转到「机体坐标系」，IMU 与罗盘一起转，
+#   所以不要再改 INS_ACCEL_ORIENT / COMPASS_ORIENT / hwdef 里的 ROTATION_*，
+#   否则会叠加两次旋转。装板后再做一次「水平校准」即可。
+#
+# 注意：defaults.parm 只在「参数区为空」或「恢复默认参数」时写入。
+#   如果飞控里已经有参数，请在 Mission Planner 里手动把 AHRS_ORIENTATION 设为 12
+#   （或执行「恢复默认参数」），再重新水平校准。
+AHRS_ORIENTATION 12
+
+# ---------------------------------------------------------------------------
+# 1. 串口（8 路 + USB）
+# ---------------------------------------------------------------------------
+# SERIALn 与「丝印 UARTn / STM32 真实实例 / 物理座子」的对应（丝印名 != 实例名！）：
+#
+#   SERIAL0 = USB Type-C（OTG1，PA11/PA12，SERIAL_ORDER 的 OTG1 占位）
+#   SERIAL1 = 丝印 UART1 = 真实 UART7   PE8(TX)/PE7(RX)    6P SH 座（+5V/GND/RX/TX/SCL/SDA）
+#   SERIAL2 = 丝印 UART2 = 真实 USART1  PA9(TX)/PA10(RX)   4P SH 座
+#   SERIAL3 = 丝印 UART3 = 真实 UART4   PD1(TX)/PD0(RX)    4P SH 座
+#   SERIAL4 = 丝印 UART4 = 真实 USART2  PA2(TX)/PA3(RX)    4P SH 座
+#   SERIAL5 = 丝印 UART5 = 真实 USART3  PD8(TX)/PD9(RX)    4P SH 座
+#   SERIAL6 = 丝印 UART6 = 真实 USART6  PC6(TX)/PC7(RX)    4P SH 座
+#   SERIAL7 = 丝印 UART7 = 真实 UART8   PE1(TX)/PE0(RX)    4P SH 座
+#   SERIAL8 = 丝印 UART8 = 真实 UART5   PB13(TX)/PB12(RX)  4P SH 座（PB12/PB13 的 UART5 只在 AF14）
+#
+# 协议数值（AP_SerialManager）：5=GPS 2=MAVLink2 23=RCIN 16=ESC telemetry
+#                              42=MSP DisplayPort 0/-1=不使用
+# 波特率数值是「波特率表索引」而不是 baud：57=57600、115=115200（38=38400、9=9600）
+# 语料同款做法：hwdef/MicoAir743/defaults.parm:7-11（SERIALn_PROTOCOL 写法）
+# ---------------------------------------------------------------------------
+
+# 6P 座（含 SCL/SDA）是典型的「GPS + 罗盘」座：默认 GPS，115200（现代 GPS 主流速率）
+SERIAL1_PROTOCOL 5
+SERIAL1_BAUD 115
+
+# 两路遥测（4P 座），MAVLink2、57600（Mission Planner / QGC 默认）
+SERIAL2_PROTOCOL 2
+SERIAL2_BAUD 57
+SERIAL3_PROTOCOL 2
+SERIAL3_BAUD 57
+
+# SERIAL4..SERIAL8：hwdef.dat 里写了编译期默认值（DEFAULT_SERIAL4..8_PROTOCOL 2 /
+# _BAUD 57，即 MAVLink2@57600），所以这几个 4P 座插 USB-TTL 就能直接连 Mission Planner。
+# 需要接 RC 接收机时，把对应口改成 23（RCIN）/ 115（115200）即可：
+#   CRSF/ELRS 用 115（115200）；SBUS 需要非反相/反相适配，另加 SERIALn_OPTIONS 的
+#   InvertRX 位（bit0）——本板没有独立 RCIN 引脚，遥控只能走串口，见 pinmap.md 第 4 节。
+# 例（插在丝印 UART4 座）：
+# SERIAL4_PROTOCOL 23
+# SERIAL4_BAUD 115
+#
+# 注：本板无硬件流控（无 RTS/CTS 引脚），不需要 SERIALn_RTSCTS 设置。
+
+# ---------------------------------------------------------------------------
+# 2. 电池监控
+# ---------------------------------------------------------------------------
+# 4 = 电压 + 电流（与 hwdef.dat 的 define HAL_BATT_MONITOR_DEFAULT 4 一致）
+# 硬件：PC0 = 电压（R8 10k / R11 1k，分压 11:1，满量程 3.3V*11 = 36.3V）；
+#       PC1 = 电流（4 合 1 电调电流输出直连，无分压/无滤波/无钳位）。
+# 语料例：hwdef/ZeroOneX6/defaults.parm:4、hwdef/MicoAir743/defaults.parm:2
+BATT_MONITOR 4
+
+# 电池容量属机型信息，不做板级默认；按实际电池填写（例：6S 5000mAh -> 5000）
+# BATT_CAPACITY 5000
+
+# 电压比例已在 hwdef.dat 给编译期默认值 11.0；R8 是 ±5% 电阻，首次使用必须标定：
+#   BATT_VOLT_MULT_new = 11.0 * 万用表实测电压 / 飞控显示电压
+# 电流比例 HAL_BATT_CURR_SCALE 40.0 只是初值，必须用钳形表标定（README 第 5 节）。
+# BATT_VOLT_MULT 11.0
+
+# ---------------------------------------------------------------------------
+# 3. 电机 / DShot
+# ---------------------------------------------------------------------------
+# 6 = DShot600。hwdef.dat 里 M1-M10 = TIM4_CH1-4 / TIM5_CH1-2 / TIM3_CH1-4，
+# 每组首通道标了 BIDIR（HAL_WITH_BIDIR_DSHOT 1），因此支持双向 DShot（bdshot）遥测。
+# 语料例：hwdef/SpeedyBeeF405AIO/defaults.parm:10、hwdef/MicoAir743/defaults.parm 系列
+MOT_PWM_TYPE 6
+
+# 双向 DShot 位掩码：10 路全部使能 = bit0..bit9 = 0b11_1111_1111 = 1023
+# （MOTOR1=bit0 ... MOTOR10=bit9；只用前 4 路时语料写 15，见 hwdef/SpeedyBeeF405AIO/defaults.parm:7）
+SERVO_BLH_BDMASK 1023
+
+# 自动识别 BLHeli 电调（读电调参数/自动设置协议）
+# 语料例：hwdef/SpeedyBeeF405AIO/defaults.parm:9
+SERVO_BLH_AUTO 1
+
+# SERVO_DSHOT_ESC 取决于电调固件（BLHeli_S / BLHeli32 / Bluejay），不预设：
+# 需要「DShot + 电调遥测」时按电调固件选值，再配合某一路串口 ESC telemetry。
+
+# ---------------------------------------------------------------------------
+# 4. 指示灯（无蜂鸣器、无安全开关、无机载 dataflash）
+# ---------------------------------------------------------------------------
+# 1 = Notify_LED_Board 这一位（bit0），也就是只用「GPIO 直驱 LED」的通知灯：
+#     PE4 = LED1 红、PE5 = LED2 蓝，hwdef.dat 里 HAL_GPIO_A_LED_PIN 90 / _B_LED_PIN 91。
+# 本板没有 WS2812/NeoPixel（257 = Board|NeoPixel，bit8），也没有 I2C LED 板，
+# 所以正确值是 1（AP_Notify.h：Notify_LED_Board=1<<0、Notify_LED_NeoPixel=1<<8）。
+# 注：语料里不少板写 257 属历史沿袭，多实例化一个没有 HAL_NEOPIXEL 配置的后端，
+#     不动作但语义不对，本板按源码取 1。
+NTF_LED_TYPES 1
+
+# 本板没有蜂鸣器（BUZZER 相关参数/引脚一律不设）、没有安全开关
+# （hwdef 不含 HAL_HAVE_SAFETY_SWITCH），因此 BRD_SAFETYENABLE 之类保持默认不写。
+
+# ---------------------------------------------------------------------------
+# 5. 故意【不写】的参数（板级默认不该覆盖用户/机型设置）
+# ---------------------------------------------------------------------------
+#   GPS_DRV_OPTIONS  —— 取决于 GPS 型号（UAVCAN/双天线/自动配置等），按用户实际设
+#   ARMING_CHECK     —— 预解锁检查项属安全策略，由用户按机型决定，板级不覆盖
+#   SERIALn_OPTIONS  —— 反相/半双工等按外设接线决定
+#   FRAME_CLASS/TYPE —— 机型参数
+#   LOG_*            —— 本板 SD 卡数据线错位（未飞线前无日志），见 README 第 5 节
+#   CAN_*            —— 本板无可用 CAN 引脚，生成器已自动把 HAL_NUM_CAN_IFACES 置 0
+#   BATT_VOLT_MULT   —— 见第 2 节说明

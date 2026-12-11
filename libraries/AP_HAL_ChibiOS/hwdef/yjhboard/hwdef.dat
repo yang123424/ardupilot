@@ -1,0 +1,505 @@
+# hw definition file for processing by chibios_hwdef.py
+# for yjhboard H743 (STM32H743VGT6, LQFP100, 1MB flash / 1MB RAM)
+# 注意：VG 与 VI 只差片内 Flash 容量（G=1024KB, I=2048KB），封装/引脚/AF/RAM/主频完全一致，
+#      所以本文件的引脚、定时器、外设行对 VIT6 同样有效；换 2MB 芯片只需改 FLASH_SIZE_KB
+#      与 STORAGE_FLASH_PAGE（见第 6、7 段）。
+#
+# 说明：引脚/实例/地址/定时器全部按 _work/10_spec.md（权威规格书）与
+#      _work/analysis/pinmap.md（网表 + STM32H743 AF 表三方核对）写成。
+#      丝印网络名与外设实例不是一回事（例：丝印 SPI1_* 实为 SPI4），
+#      本文件一律写真实实例，丝印名只作注释。
+#
+# TODO(装板实测)：三颗传感器的贴片朝向未知，ROTATION_* 暂写 NONE，
+#      装机后用 INS_ACCEL_ORIENT / COMPASS_ORIENT 或改本文件的 ROTATION_* 修正。
+
+
+# ---------------------------------------------------------------------------
+# 1. 未用引脚默认 = 输出低 + 下拉（防 ESD / 防悬空漏电）
+#    语料例：hwdef/ZeroOneX6/hwdef.dat:5
+#    注意：接了传感器 INT/DRDY/RSTN 的脚必须在本文件显式声明（见第 12 段），
+#    否则会被这里压成“输出低”，与传感器推挽输出对顶、或把磁力计一直按在复位态。
+# ---------------------------------------------------------------------------
+DEFAULTGPIO OUTPUT LOW PULLDOWN
+
+
+# ---------------------------------------------------------------------------
+# 2. MCU：STM32H743VGT6（LQFP100，1MB Flash）。按系列写，不按封装/容量写
+#    （hwdef 只到 MCU 系列+型号，Flash 容量由 FLASH_SIZE_KB 单独声明）
+#    语料例：hwdef/MatekH743/hwdef.dat:5
+# ---------------------------------------------------------------------------
+MCU STM32H7xx STM32H743xx
+
+
+# ---------------------------------------------------------------------------
+# 3. HSE 晶振：X1 = YSX321SL 25MHz 12pF（LCSC C9006），不是 24MHz
+#    25MHz 在 hwdef/common/stm32h7_mcuconf.h:156-162 与 :271-287 有原生分支
+#    （PLL1 M=2/N=64/P=2 -> SYSCLK 400MHz），无需改时钟树。
+#    硬件缺陷：OSC_IN/OSC_OUT 上无负载电容（网表 OSC_IN={U1.12,X1.1}、
+#    OSC_OUT={U1.13,X1.3} 无任何电容），需补 2 x 15~18pF 到地。
+# ---------------------------------------------------------------------------
+OSCILLATOR_HZ 25000000
+
+
+# ---------------------------------------------------------------------------
+# 4. ChibiOS 系统节拍定时器：用 TIM2（本板 TIM2 无引脚占用）
+#    TIM4/TIM5/TIM3 三组定时器全部留给 10 路电机输出，不参与系统节拍。
+#    语料例：hwdef/ZeroOneX6/hwdef.dat:14（H743 + STM32_ST_USE_TIMER 2）
+# ---------------------------------------------------------------------------
+STM32_ST_USE_TIMER 2
+
+
+# ---------------------------------------------------------------------------
+# 5. 板 ID：本版语料（主干 >=4.6）一律写命名 ID，解析器再映射成数字。
+#    必须与 hwdef-bl.dat 完全相同；数字来自 Tools/AP_Bootloader/board_types.txt
+#    里新增的一行：YJHBOARD  3300。
+#    3300 落在官方表 3146-3999 这段“未分配给任何厂商”的空档里，符合表内
+#    'please fill gaps rather than adding past ID #7109' 的规则；
+#    不占用任何厂商保留段（如 5000-5099 属 Carbonix、6160 起属 ZeroOne 等）。
+#    语料例：hwdef/MatekH743/hwdef.dat:8 == hwdef-bl.dat:8
+# ---------------------------------------------------------------------------
+APJ_BOARD_ID YJHBOARD
+
+
+# ---------------------------------------------------------------------------
+# 6. Flash 布局：1MB Flash（STM32H743VGT6），bootloader 独占第一个 128K 扇区（H743 扇区=128K）
+#    语料例：hwdef/MatekH743/hwdef.dat:13,16
+# ---------------------------------------------------------------------------
+FLASH_SIZE_KB 1024
+FLASH_RESERVE_START_KB 128
+
+
+# ---------------------------------------------------------------------------
+# 7. 参数存储：片内 Flash 最后几页（与 SD 日志无关，SD 坏了参数照样能存）
+#    VGT6 只有 8 页 x 128K（VI 是 16 页）。page 7 = 最后一个扇区 0x080E0000，
+#    固件可用空间 = 896K - 128K 参数区 = 768K；page 6 留作固件增长余量。
+#    语料例：hwdef/BotBloxDroneNet/hwdef.dat:24-28（同为 1MB / 8 页的 H7，page 6）
+#    ⚠ 若改成 2MB 的 VIT6：FLASH_SIZE_KB 2048 + STORAGE_FLASH_PAGE 14（16 页）
+# ---------------------------------------------------------------------------
+STORAGE_FLASH_PAGE 7
+define HAL_STORAGE_SIZE 32768
+
+# ---------------------------------------------------------------
+# 参数存储：用「单页存储后端」（见 libraries/AP_HAL_ChibiOS/Storage.cpp
+# 里 HAL_STORAGE_SINGLE_PAGE 那一段）。
+#
+# 原因（2026-12-10 实测）：AP_FlashStorage 需要 2 个可独立擦除的扇区，
+# 而 1MB STM32H743 是 8 个 128K 扇区：bootloader 占 1 个、固件区占 6 个，
+# 只剩 1 个扇区（page 7 = 0x080E0000）可用。用默认存储后端时它会去访问
+# page 8（不存在）→ 初始化失败 → AP_Param::setup() 卡死 → 整个 setup() 卡死
+# → 8 个串口和 USB 全部不工作（现象就是 MP 连不上、USB 报描述符请求失败）。
+#
+# 单页后端把参数缓冲留在 RAM，参数改动静默 1 秒后整页重写（带 CRC 头），
+# 只擦这 1 个扇区，功能与默认实现等价。
+# ---------------------------------------------------------------
+define HAL_STORAGE_SINGLE_PAGE
+
+
+# ---------------------------------------------------------------------------
+# 8. 串口顺序：OTG1 占 SERIAL0，其后 8 个依次 SERIAL1..SERIAL8。
+#    本板 8 个口都是 SH 座（UART1 为 6P，带 I2C3；其余 4P），各口脚序见第 13 段。
+#    丝印名 != STM32 实例，按真实实例排序即可让“丝印 UARTn == SERIALn”：
+#      UART1=UART7  UART2=USART1  UART3=UART4  UART4=USART2
+#      UART5=USART3 UART6=USART6  UART7=UART8   UART8=UART5
+#    依据：_work/10_spec.md 第 3 节；_work/analysis/pinmap.md 第 4 节
+# ---------------------------------------------------------------------------
+SERIAL_ORDER OTG1 UART7 USART1 UART4 USART2 USART3 USART6 UART8 UART5
+
+# 【现场调试用】编译期直接给 7 个 4P 串口写入 MAVLink2@57600 默认值。
+#   原因：defaults.parm 只有在「参数区为空且 AP_Param 首次初始化」时才写入 RAM，
+#   现场排查时无法确认它真的生效；DEFAULT_SERIALn_* 是编译进固件的兜底默认值，
+#   不依赖 ROMFS 参数文件。这样任一 4P 座（丝印 UART2/3/4/5/6/7/8）插 USB-TTL
+#   都能直接连 Mission Planner，便于先确认板子和串口通路是好的。
+#   注意：数值是「参数值」，不是波特率本身 —— 57 = 57600，2 = MAVLink2。
+#   SERIAL1（6P 座，GPS+罗盘）保持 GPS@115200 不动。
+# SERIAL1 = 丝印 UART1（6P 座，GPS + 罗盘）：GPS @115200
+define DEFAULT_SERIAL1_PROTOCOL 5
+define DEFAULT_SERIAL1_BAUD 115
+define DEFAULT_SERIAL2_PROTOCOL 2
+define DEFAULT_SERIAL2_BAUD 57
+define DEFAULT_SERIAL3_PROTOCOL 2
+define DEFAULT_SERIAL3_BAUD 57
+define DEFAULT_SERIAL4_PROTOCOL 2
+define DEFAULT_SERIAL4_BAUD 57
+define DEFAULT_SERIAL5_PROTOCOL 2
+define DEFAULT_SERIAL5_BAUD 57
+define DEFAULT_SERIAL6_PROTOCOL 2
+define DEFAULT_SERIAL6_BAUD 57
+define DEFAULT_SERIAL7_PROTOCOL 2
+define DEFAULT_SERIAL7_BAUD 57
+define DEFAULT_SERIAL8_PROTOCOL 2
+define DEFAULT_SERIAL8_BAUD 57
+
+
+# ---------------------------------------------------------------------------
+# 9. USB：OTG_FS 直连 Type-C（PA11/PA12）。
+#    本板没有 VBUS 检测脚（PA9 被 USART1_TX 占用），故不写 VBUS 行；
+#    USB 仍可正常枚举，但固件无法感知 USB 插拔。
+#    语料例：hwdef/MatekH743/hwdef.dat:24-25
+# ---------------------------------------------------------------------------
+PA11 OTG_FS_DM OTG1
+PA12 OTG_FS_DP OTG1
+
+
+# ---------------------------------------------------------------------------
+# 10. SWD 调试口（6P SH 座）：PA13/PA14
+#     语料例：hwdef/MatekH743/hwdef.dat:27-28
+# ---------------------------------------------------------------------------
+PA13 JTMS-SWDIO SWD
+PA14 JTCK-SWCLK SWD
+
+
+# ---------------------------------------------------------------------------
+# 11. SPI 与片选：丝印 SPI1_* 实为 SPI4（BMI088 陀螺+加计），
+#     丝印 SPI2_* 实为 SPI3（BMI270）。AF 号见 hwdef/scripts/STM32H743xx.py：
+#     PE12/PE13/PE14 = SPI4_SCK/MISO/MOSI (AF5)；PC10/PC11/PC12 = SPI3 (AF6)。
+#     CS 一律用普通 GPIO，标签必须与第 18 段 SPIDEV 行里的 CS 名逐字一致。
+#     语料例：hwdef/MFT-SEMA100/hwdef.dat:56-57,181-187（SPI4 + 双 CS）
+#             hwdef/MicoAir743v2/hwdef.dat:144,150,155（PA15 + BMI270）
+# ---------------------------------------------------------------------------
+# BMI088 双片选：CSB2=陀螺（GYRO_NSS，PE11）、CSB1=加计（ACCEL_NSS，PA4）
+PE11 GYRO_NSS   CS
+PA4  ACCEL_NSS  CS
+
+# SPI4 = BMI088 总线（丝印 SPI1_*）
+PE12 SPI4_SCK  SPI4
+PE13 SPI4_MISO SPI4
+PE14 SPI4_MOSI SPI4
+
+# BMI270 片选（丝印 SPI2_NSS，PA15 = SPI3_NSS 脚位，实际当 GPIO 用）
+# 标签不能用丝印名 SPI2_NSS：解析器会把以 SPI 开头的第二列当成 AF 功能名
+# （get_alt_function -> "Unknown pin function PA15:SPI2_NSS"），故用 BMI270_CS。
+PA15 BMI270_CS   CS
+
+# SPI3 = BMI270 总线（丝印 SPI2_*）
+PC10 SPI3_SCK  SPI3
+PC11 SPI3_MISO SPI3
+PC12 SPI3_MOSI SPI3
+
+
+# ---------------------------------------------------------------------------
+# 12. 传感器中断 / 磁力计复位脚 —— 必须显式声明，否则被第 1 段压成输出低。
+#     AP 的 BMI088/BMI270/IST8310 驱动目前是轮询采样，这些 INT 脚只是备用，
+#     但只要接了就必须声明成 INPUT，避免与传感器推挽输出顶牛。
+#     网表证据：EXTI1=PE9(IMU1.16)、EXTI3=PE10(IMU1.12)、EXTI5=PD2(IMU2.4)、
+#     EXTI6=PD3(IMU2.9)、DRDY=PE2(COMP1.15)、RSTN=PE3(COMP1.14)。
+#     PE3 = IST8310 的 RSTN，板上无上拉，不驱动高电平则罗盘一直复位、永远探测不到。
+# ---------------------------------------------------------------------------
+PE9  ACCEL_INT1    INPUT
+PE10 GYRO_INT3     INPUT
+PD2  IMU2_INT1     INPUT
+PD3  IMU2_INT2     INPUT
+PE2  IST8310_DRDY  INPUT
+PE3  IST8310_RST   OUTPUT HIGH
+
+
+# ---------------------------------------------------------------------------
+# 13. 串口引脚（真实实例名，顺序同第 8 段 SERIAL_ORDER）
+#     连接器脚序（对照原理图，方便现场接线）：
+#       UART1/I2C3 6P 座：3=RX 4=TX 5=SCL 6=SDA（1=+5V 2=GND）
+#       UART2 / UART3 / UART5 4P 座：3=RX 4=TX
+#       UART4 / UART6 / UART7 / UART8 4P 座：3=TX 4=RX
+#     PB12=UART5_RX(AF14)、PB13=UART5_TX(AF14) —— 只出现在 AF14，不是 AF7/AF8；
+#     解析器按信号名自动取 AF14。语料先例：
+#       hwdef/AIRBRAINH743/hwdef.dat:83-84、hwdef/AeroCogito-H7Digital/hwdef.dat:112-113。
+# ---------------------------------------------------------------------------
+# 丝印 UART1 = UART7（SERIAL1）
+PE7  UART7_RX  UART7
+PE8  UART7_TX  UART7
+
+# 丝印 UART2 = USART1（SERIAL2）
+PA9  USART1_TX USART1
+PA10 USART1_RX USART1
+
+# 丝印 UART3 = UART4（SERIAL3）
+PD0  UART4_RX  UART4
+PD1  UART4_TX  UART4
+
+# 丝印 UART4 = USART2（SERIAL4）
+PA2  USART2_TX USART2
+PA3  USART2_RX USART2
+
+# 丝印 UART5 = USART3（SERIAL5）
+PD8  USART3_TX USART3
+PD9  USART3_RX USART3
+
+# 丝印 UART6 = USART6（SERIAL6）
+PC6  USART6_TX USART6
+PC7  USART6_RX USART6
+
+# 丝印 UART7 = UART8（SERIAL7）
+PE0  UART8_RX  UART8
+PE1  UART8_TX  UART8
+
+# 丝印 UART8 = UART5（SERIAL8，AF14）
+PB12 UART5_RX  UART5
+PB13 UART5_TX  UART5
+
+
+# ---------------------------------------------------------------------------
+# 14. 电机输出 10 路，分 3 个定时器组（TIM4 4 路 + TIM5 2 路 + TIM3 4 路）。
+#     TIM2 留给 ChibiOS 系统节拍（第 4 段），故 M5/M6 用 TIM5_CH1/CH2（AF2），
+#     不用 TIM2_CH1/CH2（AF1）。
+#     BIDIR：AP 的 RCOutput_bdshot.cpp::bdshot_setup_group_ic_DMA() 是按【通道对】
+#     (CH1&CH2、CH3&CH4) 找捕获 DMA 的：本通道没有就借配对通道，配对也没有则整组
+#     bdshot 初始化失败。所以每个 4 通道定时器要标 CH1 + CH3（覆盖两个通道对），
+#     2 通道的 TIM5 标 CH1 即可。标记只影响 DMA 分配，不改变 PWM 功能。
+#     语料里 MatekH743-bdshot 每组只用 2 个通道、只标较低那个，正是绕开这个限制；
+#     本板三个定时器都满用，故按通道对分别标注。
+# ---------------------------------------------------------------------------
+PD12 TIM4_CH1 TIM4 PWM(1)  GPIO(50) BIDIR
+PD13 TIM4_CH2 TIM4 PWM(2)  GPIO(51)
+PD14 TIM4_CH3 TIM4 PWM(3)  GPIO(52) BIDIR
+PD15 TIM4_CH4 TIM4 PWM(4)  GPIO(53)
+
+PA0  TIM5_CH1 TIM5 PWM(5)  GPIO(54) BIDIR
+PA1  TIM5_CH2 TIM5 PWM(6)  GPIO(55)
+
+PA6  TIM3_CH1 TIM3 PWM(7)  GPIO(56) BIDIR
+PA7  TIM3_CH2 TIM3 PWM(8)  GPIO(57)
+PB0  TIM3_CH3 TIM3 PWM(9)  GPIO(58) BIDIR
+PB1  TIM3_CH4 TIM3 PWM(10) GPIO(59)
+
+
+# ---------------------------------------------------------------------------
+# 15. ADC / 电池：PC0 = ADC1_INP10 电压（R8=10k / R11=1k 分压 => 11.0），
+#     PC1 = ADC1_INP11 电流（4合1电调电流输出直连，无分压/无滤波）。
+#     BATT_*_PIN 填的是“analog 号”，不写 ANALOG() 时默认 = ADC 通道号；
+#     证据：hwdef/scripts/STM32H743xx.py:1291-1292（PC0=10、PC1=11）、
+#     hwdef/MatekH743/hwdef.dat:72-84（同脚同编号）。
+# ---------------------------------------------------------------------------
+PC0 BATT_VOLTAGE_SENS ADC1 SCALE(1)
+PC1 BATT_CURRENT_SENS ADC1 SCALE(1)
+
+define HAL_BATT_MONITOR_DEFAULT 4
+define HAL_BATT_VOLT_PIN 10
+define HAL_BATT_CURR_PIN 11
+define HAL_BATT_VOLT_SCALE 11.0
+define HAL_BATT_CURR_SCALE 40.0
+
+
+# ---------------------------------------------------------------------------
+# 16. LED：PE4 = LED1（红，XL-1608SURC）、PE5 = LED2（蓝，XL-1608UBC）。
+#     两颗都是 阳极经 100R 到 MCU、阴极接地 => 高电平点亮。
+#     【关键】主固件的板载 LED 驱动 AP_BoardLED 读的是 HAL_GPIO_LED_ON（默认 0=低有效），
+#     不是 HAL_LED_ON（后者只有 bootloader 消费）。本板高电平点亮，必须写
+#     define HAL_GPIO_LED_ON 1；且不可定义 HAL_GPIO_LED_OFF（AP_HAL_Boards.h 会 #error）。
+#     语料例：hwdef/AET-H743-Basic/hwdef.dat:86、hwdef/AeroCogito-H7Digital/hwdef.dat:92
+# ---------------------------------------------------------------------------
+PE4 LED1 OUTPUT LOW GPIO(90)
+PE5 LED2 OUTPUT LOW GPIO(91)
+
+define HAL_GPIO_A_LED_PIN 90
+define HAL_GPIO_B_LED_PIN 91
+define HAL_GPIO_LED_ON 1
+
+
+# ---------------------------------------------------------------------------
+# 17. I2C：I2C_ORDER 的第 n 项 = BARO/COMPASS 行里的 I2C:<n>:
+#       0 = I2C1（板载 IST8310 磁力计）
+#       1 = I2C3（板载 SPA06-003 气压计）      <- 丝印 I2C1_SCK/SDA
+#       2 = I2C2（外部 6P 扩展口）             <- 丝印 I2C3_SCK/SDA
+#     AF 号见 hwdef/scripts/STM32H743xx.py：PB6/PB7=I2C1(AF4)、
+#     PA8/PC9=I2C3(AF4)、PB10/PB11=I2C2(AF4)。
+#     语料例：hwdef/MatekH743/hwdef.dat:61-69（I2C_ORDER 决定 BARO 的 bus 号）
+# ---------------------------------------------------------------------------
+I2C_ORDER I2C1 I2C3 I2C2
+
+# I2C1（bus 0）：板载 IST8310，总线 4.7k 上拉（R19/R20）
+PB6 I2C1_SCL I2C1
+PB7 I2C1_SDA I2C1
+
+# I2C3（bus 1）：板载 SPA06-003 气压计（丝印 I2C1_*），10k 上拉（R6/R7，偏弱）
+PA8 I2C3_SCL I2C3
+PC9 I2C3_SDA I2C3
+
+# I2C2（bus 2）：外部 6P 口（丝印 I2C3_*），板上无上拉，靠外接模块自带
+PB10 I2C2_SCL I2C2
+PB11 I2C2_SDA I2C2
+
+# 内部总线掩码：bit0=I2C1、bit1=I2C3 属板内器件 => 0b011 = 3
+define HAL_I2C_INTERNAL_MASK 3
+
+
+# ---------------------------------------------------------------------------
+# 18. SPI 设备表：7 个字段一个都不能少
+#     SPIDEV <name> <SPIn> <DEVIDn> <CS标签> <MODEx> <低速*MHZ> <高速*MHZ>
+#     BMI088 是一封装两从机：陀螺 CSB2 + 加计 CSB1，各一条 SPIDEV；
+#     BMI270 探测慢、读快，典型 1*MHZ / 10*MHZ。
+#     语料例：hwdef/MFT-SEMA100/hwdef.dat:181-182、hwdef/MicoAir743v2/hwdef.dat:150
+# ---------------------------------------------------------------------------
+SPIDEV bmi088_g SPI4 DEVID1 GYRO_NSS  MODE3 10*MHZ 10*MHZ
+SPIDEV bmi088_a SPI4 DEVID2 ACCEL_NSS MODE3 10*MHZ 10*MHZ
+SPIDEV bmi270   SPI3 DEVID3 BMI270_CS MODE3  1*MHZ 10*MHZ
+
+
+# ---------------------------------------------------------------------------
+# 19. 传感器声明
+#     IMU BMI088 的第一个地址是加计、第二个是陀螺（主流写法）。
+#     TODO(装板实测)：ROTATION_NONE 只是占位，实际贴片朝向未知。
+#     语料例：hwdef/CUAV-7-Nano/hwdef.dat:277、hwdef/MicoAir743v2/hwdef.dat:155
+# ---------------------------------------------------------------------------
+IMU BMI088 SPI:bmi088_a SPI:bmi088_g ROTATION_NONE
+IMU BMI270 SPI:bmi270 ROTATION_NONE
+
+# 气压计 SPA06-003：寄存器与 SPL06/DPS310 同族，语料同款板（SpeedyBeeF405AIO、
+# speedybeef4v5）都用 SPL06 驱动。SDO(pin5) 悬空 => 地址不确定，故 0x76/0x77
+# 各写一行兜底（同一器件只会命中其中一行）。
+# 语料例：hwdef/AnyleafH7/hwdef.dat:111（0x77）、hwdef/AEDROXH7/hwdef.dat:157（0x76）
+BARO SPL06 I2C:1:0x76
+BARO SPL06 I2C:1:0x77
+
+# 板载 IST8310：CAD0/CAD1 都接 GND => 7bit 地址 0x0C（不是驱动默认的 0x0E）
+COMPASS IST8310 I2C:0:0x0C false ROTATION_NONE
+# 外部口（I2C2/bus 2）插带罗盘的 GPS 时按 AP 默认地址探测
+COMPASS IST8310 I2C:ALL_EXTERNAL:0x0E true ROTATION_NONE
+
+# 外置 IST8310 的“显式行 ROTATION_NONE”会被通用探测抢先注册而失效：
+#   AP_Compass.cpp 先跑 _probe_external_i2c_compasses()（带驱动默认旋转），
+#   再跑 hwdef 的 HAL_MAG_PROBE_LIST；同 bus/addr 已注册 → 显式行被静默跳过。
+#   驱动默认值是 AP_COMPASS_IST8310_DEFAULT_ROTATION = ROTATION_PITCH_180，
+#   所以这里把驱动默认改成 NONE，保证外置口 IST8310 与上面显式行的旋转一致
+#   （真实安装方向仍由用户用 COMPASS_ORIENT 修正）。
+define AP_COMPASS_IST8310_DEFAULT_ROTATION ROTATION_NONE
+
+# 允许在外部 I2C 总线上通用探测（插任意带罗盘的 GPS 都能认）。
+# ⚠ 宏名按 ArduPilot **4.6.x** 写：旧写法 `AP_COMPASS_PROBING_ENABLED` 在
+#   libraries/AP_Compass/AP_Compass_config.h 里会直接 #error（解析器查不出来，
+#   只有真正编译才会炸），4.6 起统一用 HAL_PROBE_EXTERNAL_I2C_COMPASSES。
+define HAL_PROBE_EXTERNAL_I2C_COMPASSES 1
+
+# 并【关闭 IST8310 的内部总线探测】：否则通用探测阶段会先扫到 I2C1 上的 0x0C，
+# 用驱动默认的 AP_COMPASS_IST8310_DEFAULT_ROTATION(=PITCH_180) 注册，
+# 上面显式写的 ROTATION_NONE 会被静默忽略（同 bus/addr 已注册 -> 显式行跳过）。
+# 4.6 的宏名是 HAL_COMPASS_DISABLE_IST8310_INTERNAL_PROBE（AP_Compass.cpp 里判断）；
+# 旧写法 AP_COMPASS_IST8310_INTERNAL_BUS_PROBING_ENABLED 在 4.6 不存在，写了也不生效。
+define HAL_COMPASS_DISABLE_IST8310_INTERNAL_PROBE
+
+
+# ---------------------------------------------------------------------------
+# 20. microSD（SDMMC2）—— 当前【整段注释】：硬件走线错误，不可用。
+#     卡座 TF-021B-H265 实际连接：CMD->PD7 OK、CLK->PD6 OK，但
+#     DAT0->PB3(=SDMMC2_D2)、DAT1->PB4(=SDMMC2_D3)、
+#     DAT2->PB8(=SDMMC2_D4)、DAT3->PB9(=SDMMC2_D5)；真正的 D0/D1（PB14/PB15）悬空。
+#     H743 的 SDMMC2_D0/D1 只能出在 PB14/PB15（AF9），PB3/PB4 上根本没有 D0/D1 功能，
+#     所以 4-bit 与 1-bit 都无法工作（AP 的 sdcard.cpp 又写死 4-bit）。
+#     当前正式版：不定义 SD 段、不定义 HAL_OS_FATFS_IO（默认 0）=> 无文件系统、
+#     无日志，其余功能正常，参数仍存片内 Flash。
+#
+#     飞线修复后（卡 DAT0->PB14、DAT1->PB15、DAT2->PB3、DAT3->PB4，
+#     并割断 PB3/PB4 原来的 DAT0/DAT1 走线）取消下面注释即可编译：
+#
+# PD6  SDMMC2_CK  SDMMC2
+# PD7  SDMMC2_CMD SDMMC2
+# PB14 SDMMC2_D0  SDMMC2      # 飞线：卡座 DAT0(TF.7) -> PB14
+# PB15 SDMMC2_D1  SDMMC2      # 飞线：卡座 DAT1(TF.8) -> PB15
+# PB3  SDMMC2_D2  SDMMC2      # 飞线：卡座 DAT2(TF.1) -> PB3（保持原位）
+# PB4  SDMMC2_D3  SDMMC2      # 飞线：卡座 DAT3(TF.2) -> PB4（保持原位）
+# define FATFS_HAL_DEVICE SDCD2
+# define HAL_OS_FATFS_IO 1
+#
+# 这套脚位（PD6/PD7 + PB14/PB15/PB3/PB4）是 H743 板的通用组合，
+# 语料 20 块板同款，软件侧无风险。
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 21. DMA：H7 走 DMAMUX 动态分配（STM32H743xx.py 里 DMA_Map = None），
+#     不存在 F4 那种静态 DMA 冲突；这里只表达优先级。
+#     语料例：hwdef/ZeroOneX6/hwdef.dat:326
+# ---------------------------------------------------------------------------
+DMA_PRIORITY TIM4* TIM5* TIM3* SPI3* SPI4* USART* UART* ADC*
+
+
+# ---------------------------------------------------------------------------
+# 22. 板级特性开关
+# ---------------------------------------------------------------------------
+# bdshot：与第 14 段的 BIDIR 配套。生成器看到任意一行带 BIDIR，会自动输出
+# `#define HAL_WITH_BIDIR_DSHOT`（见 _work/lead_out/hwdef.h 的 DShot 段），
+# 因此这里【不要】手写该宏，否则会与生成值重复定义。
+
+# 本板没有板载 dataflash/FRAM（器件清单无 W25Q 类芯片），日志暂时无路可写；
+# SD 飞线修好后把本行改成 1 并启用第 20 段。
+define HAL_LOGGING_DATAFLASH_ENABLED 0
+
+# 注意：以下宏由生成器自动推导，不要手写（见 hwdef_guide.md 11.3）：
+#   HAL_NUM_CAN_IFACES（本板无 CAN 引脚 => 0）
+#   HAL_USE_SDC / STM32_SDC_USE_SDMMC2（写了 SDMMC 引脚行才会打开）
+#   AP_BOOTLOADER_FLASHING_ENABLED（ROMFS 里有 bootloader.bin 时自动为 1）
+#
+# 本板没有的硬件，相应段整体不写：蜂鸣器、安全开关、IO MCU、CAN、OSD 芯片、
+# 加热电阻、SPI Flash(FRAM)。
+
+
+# ---------------------------------------------------------------------------
+# 24. 1MB Flash 精简配置（VGT6 只有 1MB，全功能 Copter 装不下 → 本段默认【启用】）
+#
+# 实测（ArduPilot V4.6.3，本板，2026-12-10，waf copter -j8）：
+#   全功能（第 24 段全部注释掉，含 ROMFS bootloader、日志）：
+#       Text 1,059,688 + Data 2,832 = 1,062,520 B > 上限 786,432 B（超 276,088 B）→ 链接失败
+#   本段配置：770,728 B，余 15,696 B → 链接成功
+# 若不启用本段，`./waf copter` 会在 common.ld:202 报
+#   cannot move location counter backwards (from 08123680 to 080e0000)
+#
+# include 的是 ArduPilot 官方低 Flash 精简包（语料 hwdef/Pixhawk1-1M/hwdef.dat:10 同款）。
+# 关闭的功能：OSD(PlusCode/sidebar/OSD 参数)、MSP、SmartAudio、
+#   VTX/RunCam、Mount、Generator、Rally、Gripper、Sprayer、Winch、Beacon、NMEA 输出、
+#   部分电池/相机/GPS 后端；机架默认只留 Quad/Hexa/Octa（下面已把本板需要的补回来）。
+# 例外：CRSF 遥测在本文件里被显式加回来了（见下面 define HAL_CRSF_TELEM_ENABLED 1），
+#   因为 ELRS 用户常用；代价约 5 KB，已计入上面的实测余量。
+#
+# AP_BOOTLOADER_FLASHING_ENABLED 0 = 不把 bootloader.bin 打进 ROMFS（省 18,796 B）。
+#   代价：Mission Planner 里的「刷 bootloader」按钮消失；bootloader 本身照样能工作、能刷固件，
+#   要重刷 bootloader 就用 DFU（本板有 BOOT 键）。
+# ---------------------------------------------------------------------------
+include ../include/minimize_features.inc
+define AP_BOOTLOADER_FLASHING_ENABLED 0
+
+# 把 CRSF 遥测加回来（minimize_features.inc 里默认 HAL_CRSF_TELEM_ENABLED 0）。
+# 适用：遥控链路用 CRSF/ELRS 时，回传电压/电流/GPS/姿态/飞行模式等遥测给遥控器。
+# 若某天容量吃紧，删掉本行即可回到官方精简档。
+# 注意：minimize_features.inc 已经写了 define HAL_CRSF_TELEM_ENABLED 0，
+#   而生成器（chibios_hwdef.py:1037-1043）是逐行输出 define、不去重，
+#   两行同名会在 hwdef.h 里触发 -Werror 的 redefined 编译错误。
+#   因此必须先用 undef 把前一条删掉（同 BOTWINGF405/hwdef.dat:200 的写法）。
+undef HAL_CRSF_TELEM_ENABLED
+define HAL_CRSF_TELEM_ENABLED 1
+
+# GPS：minimize_common.inc 把 GPS 后端砍到只剩 u-blox；这里把 NMEA 加回来，
+# 让只输出 NMEA 的 GPS 模块也能识别（约 3~4 KB，已计入实测余量）。
+define AP_GPS_NMEA_ENABLED 1
+
+# 【必须】把 app descriptor（8 字节签名 + 镜像 CRC + 板 ID）编进固件。
+#   AP_CheckFirmware.h 里 AP_CHECK_FIRMWARE_ENABLED 的默认值是 AP_OPENDRONEID_ENABLED，
+#   本板关了 OpenDroneID（1MB 精简档）=> 默认取到 0 => 固件里没有 .app_descriptor 段。
+#   而 bootloader 一侧是按带校验编的：check_good_firmware() 用 memmem() 找那 8 字节签名，
+#   找不到就返回 FAIL_REASON_NO_APP_SIG => jump_to_app() 直接 return、timeout 置 0、
+#   红灯转 LED_BAD_FW 慢闪（约 1s）、固件永不启动 —— 现象是 USB 上只剩 yjhboard-BL 口、MP 连不上。
+#   实测 2026-12-10：加本行前 0x08020000 镜像内查不到签名，加后 bootloader 正常跳转。
+#   代价：desc 段 36 B + 校验代码约 1 KB，仍在 1MB 精简档余量内。
+define AP_CHECK_FIRMWARE_ENABLED 1
+
+# 本板没有 SD/数据 Flash，日志本来就写不出去，关掉省 57,664 B（实测）。
+define HAL_LOGGING_ENABLED 0
+
+# 这两个功能本板用不上（无安全区/无光流），关掉各能省几 KB。
+define HAL_RALLY_ENABLED 0
+define AP_OPTICALFLOW_ENABLED 0
+
+# 本板是 10 路输出，minimize 只保留了 Quad/Hexa/Octa，这里把常用的多旋翼机架补回来。
+# 若编译超容量，先删这几行里用得最少的（Y6 / OCTAQUAD）。
+define AP_MOTORS_FRAME_OCTAQUAD_ENABLED 1
+define AP_MOTORS_FRAME_Y6_ENABLED 1
+define AP_MOTORS_FRAME_DECA_ENABLED 1
+
+# 换 2MB 的 VIT6 时恢复全功能：删掉本段的 include 与上面全部 define（保留注释即可），
+# 并把 FLASH_SIZE_KB 改回 2048、STORAGE_FLASH_PAGE 改回 14。
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 25. 允许用 DFU 刷 bootloader；产出 ABIN 以便由 bootloader 刷固件
+#     语料例：hwdef/ZeroOneX6/hwdef.dat:336、:339
+# ---------------------------------------------------------------------------
+ENABLE_DFU_BOOT 1
+
+env BUILD_ABIN True

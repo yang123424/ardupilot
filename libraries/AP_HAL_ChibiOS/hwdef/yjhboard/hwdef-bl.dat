@@ -1,0 +1,131 @@
+# hw definition file for processing by chibios_hwdef.py
+# for yjhboard H743 -- BOOTLOADER (hwdef-bl.dat)
+#
+# 依据 _work/10_spec.md 第 10 节；骨架与语料参考：
+#   hwdef/SkystarsH7HD/hwdef-bl.dat（H743 + 同款 LED/CS 写法）、
+#   hwdef/MatekH743/hwdef-bl.dat、hwdef/ZeroOneX6/hwdef-bl.dat
+# bl 是独立编译单元：MCU / 晶振 / 板 ID 必须与 hwdef.dat 逐字一致。
+
+
+# ---------------------------------------------------------------------------
+# MCU（与主 hwdef 相同）
+# ---------------------------------------------------------------------------
+MCU STM32H7xx STM32H743xx
+
+
+# ---------------------------------------------------------------------------
+# 板 ID（必须与 hwdef.dat 完全相同；数字来自 Tools/AP_Bootloader/board_types.txt
+# 里新增的一行 YJHBOARD  3300；选号理由见 hwdef.dat 第 5 段注释）
+# ---------------------------------------------------------------------------
+APJ_BOARD_ID YJHBOARD
+
+
+# ---------------------------------------------------------------------------
+# HSE 25MHz（X1 = YSX321SL 25MHz 12pF）；bl 必须自己声明一次
+# ---------------------------------------------------------------------------
+OSCILLATOR_HZ 25000000
+
+
+# ---------------------------------------------------------------------------
+# Flash 布局：bootloader 自身在 0 地址；固件放到 128K 处（H743 扇区 = 128K）
+# 生成逻辑：hwdef/scripts/chibios_hwdef.py:1042-1048、:1094-1102
+# 语料例：hwdef/MatekH743/hwdef-bl.dat:13-20
+# ---------------------------------------------------------------------------
+FLASH_SIZE_KB 1024
+FLASH_RESERVE_START_KB 0
+FLASH_BOOTLOADER_LOAD_KB 128
+
+
+# ---------------------------------------------------------------------------
+# 串口：bl 只留 USB（OTG1 占 SERIAL0），不挂板载串口，省体积也省引脚
+# 语料例：hwdef/SkystarsH7HD/hwdef-bl.dat:22
+# ---------------------------------------------------------------------------
+SERIAL_ORDER OTG1
+
+
+# ---------------------------------------------------------------------------
+# 参数存储：VGT6 共 8 页 x 128K（VI 为 16 页），与主 hwdef 的 HAL_STORAGE_SIZE 一致
+# 语料例：hwdef/SkystarsH7HD/hwdef-bl.dat:24-25
+# ---------------------------------------------------------------------------
+define HAL_STORAGE_SIZE 32768
+
+
+# ---------------------------------------------------------------------------
+# USB（OTG_FS，PA11/PA12）
+# ---------------------------------------------------------------------------
+PA11 OTG_FS_DM OTG1
+PA12 OTG_FS_DP OTG1
+
+
+# ---------------------------------------------------------------------------
+# SWD 调试口（PA13/PA14）
+# ---------------------------------------------------------------------------
+PA13 JTMS-SWDIO SWD
+PA14 JTCK-SWCLK SWD
+
+
+# ---------------------------------------------------------------------------
+# 片选脚：全部声明为 CS，确保 bootloader 期间 SPI 从机保持未选中（高电平）
+# 语料例：hwdef/SkystarsH7HD/hwdef-bl.dat:43-47
+# ---------------------------------------------------------------------------
+# 标签不用丝印名 SPI2_NSS：解析器会把以 SPI 开头的第二列当成 AF 功能名
+# （get_alt_function -> "Unknown pin function PA15:SPI2_NSS"），故与 hwdef.dat 一致写 BMI270_CS。
+PE11 GYRO_NSS   CS
+PA4  ACCEL_NSS  CS
+PA15 BMI270_CS  CS
+
+
+# ---------------------------------------------------------------------------
+# 传感器中断 / 磁力计复位脚：bl 也声明一遍，避免与传感器推挽输出对顶；
+# PE3 = IST8310 RSTN，板上无上拉，必须驱动高电平，否则罗盘一直复位
+# ---------------------------------------------------------------------------
+PE9  ACCEL_INT1    INPUT
+PE10 GYRO_INT3     INPUT
+PD2  IMU2_INT1     INPUT
+PD3  IMU2_INT2     INPUT
+PE2  IST8310_DRDY  INPUT
+PE3  IST8310_RST   OUTPUT HIGH
+
+
+# ---------------------------------------------------------------------------
+# LED：PE4 = LED1（红，bootloader 状态灯）、PE5 = LED2（蓝，活动灯）
+# 两颗都是阳极经 100R 到 MCU、阴极接地 => 高电平点亮，故 HAL_LED_ON = 1
+# 语料例：hwdef/SkystarsH7HD/hwdef-bl.dat:36-39（结构同款，极性相反）
+# ---------------------------------------------------------------------------
+PE4 LED_BOOTLOADER OUTPUT LOW
+PE5 LED_ACTIVITY   OUTPUT LOW
+define HAL_LED_ON 1
+define HAL_LED_OFF 0
+
+
+# ---------------------------------------------------------------------------
+# 允许用 dfu-util 刷 bootloader
+# 注意：用 --secure-bl 签名编译时 DFU 会被自动禁用
+# 语料例：hwdef/ZeroOneX6/hwdef-bl.dat:74
+# ---------------------------------------------------------------------------
+ENABLE_DFU_BOOT 1
+
+
+# ---------------------------------------------------------------------------
+# 固件校验（关键，缺了它 bootloader 就不校验镜像）：
+#   AP_Bootloader.cpp 的 check_good_firmware()/get_app_descriptor() 整段被
+#   #if AP_CHECK_FIRMWARE_ENABLED 包住；bootloader 侧该宏默认是 0
+#   （AP_CheckFirmware.h: 默认值取 AP_OPENDRONEID_ENABLED），configure 不带
+#   --enable-check-firmware 时整段会被裁掉，bootloader 就会无条件跳 0x08020000，
+#   不校验镜像 CRC 与板 ID。
+#   这里显式打开，保证：烧错板子的固件不会跑（板 ID 3300 校验）、
+#   半截镜像/坏 CRC 不会跑。
+#   主固件侧对应 hwdef.dat 的 define AP_CHECK_FIRMWARE_ENABLED 1，
+#   并且 configure 要带 --enable-check-firmware（把 .app_descriptor 打进镜像）。
+# ---------------------------------------------------------------------------
+define AP_CHECK_FIRMWARE_ENABLED 1
+
+
+# ---------------------------------------------------------------------------
+# 未写的东西及原因：
+#   - 从 SD 刷固件（AP_BOOTLOADER_FLASH_FROM_SD_ENABLED）：本板 SD 数据线错位，
+#     卡座 DAT0..DAT3 接在 PB3/PB4/PB8/PB9（H743 上这四脚只有 SDMMC2_D2/D3/D4/D5，
+#     D0/D1 只能在 PB14/PB15），SD 完全不可用，故整段不写；飞线修复后按
+#     hwdef.dat 第 20 段的目标脚位补 SDMMC2 段 + HAL_OS_FATFS_IO 1 即可启用。
+#   - HAL_USE_EMPTY_STORAGE：规格未要求，bl 默认不使用片内参数区。
+# ---------------------------------------------------------------------------

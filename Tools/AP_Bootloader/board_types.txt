@@ -365,6 +365,8 @@ AP_HW_BOTWINGF405                    2501
 
 AP_HW_SakuraRC-H743                  2714
 
+YJHBOARD                             3300
+
 # IDs 4200-4220 reserved for HAKRC
 AP_HW_HAKRC_F405                     4200
 AP_HW_HAKRC_F405Wing                 4201
