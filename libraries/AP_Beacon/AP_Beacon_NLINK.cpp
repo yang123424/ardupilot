@@ -17,6 +17,9 @@
 
 #if AP_BEACON_ENABLED
 
+#include <GCS_MAVLink/GCS.h>
+#include <AP_VisualOdom/AP_VisualOdom.h>
+
 // NLink protocol
 #define NLINK_FRAME_HEADER      0x55    // frame header of all NLink frames
 #define NLINK_FUNC_MARK_TAG0    0x01    // function mark of the tag position frame
@@ -29,14 +32,14 @@
 
 #define NLINK_TAG0_ID_OFS       2       // id of the node that sent the frame
 #define NLINK_TAG0_ROLE_OFS     3       // role of the node (2 = tag)
-#define NLINK_ROLE_TAG          2       // delite
+#define NLINK_ROLE_TAG          2       // role value of a tag
 
 #define NLINK_TAG_TIMEOUT_MS    100     // a tag sample older than this is not used
 #define NLINK_TAG_SYNC_MS       20      // max age difference between the two tag samples
 #define NLINK_TAG_YAW_ALPHA     0.25f   // first order low pass gain per update
 #define NLINK_TAG_YAW_SEND_MS   20      // EKF allows external nav at 50Hz
+#define NLINK_TAG_YAW_REJECT_MAX 5      // consecutive 20deg innovations before re-initialising
 #define NLINK_TAG_MIN_BASELINE  0.10f   // reject degenerate baselines (m)
-#define NLINK_TAG_MAX_BASELINE  0.80f   // reject degenerate baselines (m)
 
 
 static int32_t read_i24_le(const uint8_t *p)
@@ -128,11 +131,18 @@ void AP_Beacon_NLINK::parse_frame()
 
     const bool two_tag = tag_yaw_enabled() && (get_tag_yaw_id() != get_tag_pos_id());
 
-    // position and ranges only come from the position tag, otherwise the EKF
-    // would see the vehicle jumping between the two tag positions and the
-    // ranges would not match the reported position
-    if (!two_tag || (tag_id == get_tag_pos_id())) {
+    // position and ranges only come from the tag selected by BCN_TAG_POS_ID,
+    // otherwise the EKF would see the vehicle jumping between the two tags and
+    // the ranges would not match the reported position
+    if (tag_id == get_tag_pos_id()) {
         set_vehicle_position(pos_ned_m, pos_err_m);
+
+        // remember the sample for the visual odometry message, corrected for
+        // BCN_ORIENT_YAW exactly like the frontend position
+        _pos_ned = correct_for_orient_yaw(pos_ned_m);
+        _pos_err = pos_err_m;
+        _pos_ms = AP_HAL::millis();
+        _last_update_ms = _pos_ms;
 
         // the beacon positions come from the A1_POS .. A4_POS parameters
         const uint8_t num_anchors = update_beacon_positions_from_params();
@@ -144,12 +154,10 @@ void AP_Beacon_NLINK::parse_frame()
             }
             set_beacon_distance(i, dist_m);
         }
-
-        _last_update_ms = AP_HAL::millis();
     }
 
     if (two_tag) {
-        update_tag_yaw(tag_id, pos_ned_m, pos_err_m);
+        update_tag_yaw(tag_id, pos_ned_m);
     }
 }
 
@@ -164,7 +172,7 @@ bool AP_Beacon_NLINK::healthy()
 }
 
 // store a tag sample and, once both tags are fresh, calculate the heading
-void AP_Beacon_NLINK::update_tag_yaw(uint8_t tag_id, const Vector3f &pos_ned, float pos_err_m)
+void AP_Beacon_NLINK::update_tag_yaw(uint8_t tag_id, const Vector3f &pos_ned)
 {
     uint8_t slot;
     if (tag_id == get_tag_pos_id()) {
@@ -181,10 +189,10 @@ void AP_Beacon_NLINK::update_tag_yaw(uint8_t tag_id, const Vector3f &pos_ned, fl
 
     // the heading needs the position tag as well, it is calculated when the
     // second of the two samples arrives
-    compute_and_send_yaw(pos_err_m);
+    compute_and_send_yaw();
 }
 
-void AP_Beacon_NLINK::compute_and_send_yaw(float pos_err_m)
+void AP_Beacon_NLINK::compute_and_send_yaw()
 {
     const uint32_t now_ms = AP_HAL::millis();
 
@@ -196,24 +204,29 @@ void AP_Beacon_NLINK::compute_and_send_yaw(float pos_err_m)
     if (now_ms - _tags[0].last_ms > NLINK_TAG_TIMEOUT_MS ||
         now_ms - _tags[1].last_ms > NLINK_TAG_TIMEOUT_MS) {
         _yaw_valid = false;     // do not keep sending a stale heading
+        _yaw_bad_count = 0;
         return;
     }
     const uint32_t dt = (_tags[0].last_ms > _tags[1].last_ms) ?
                         (_tags[0].last_ms - _tags[1].last_ms) :
                         (_tags[1].last_ms - _tags[0].last_ms);
     if (dt > NLINK_TAG_SYNC_MS) {
+        if (now_ms - _last_warn_ms > 5000) {
+            _last_warn_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "NLink: tag sync %ums", (unsigned)dt);
+        }
         return;
     }
 
     // baseline in the beacon frame, corrected for BCN_ORIENT_YAW exactly like a position
     const Vector3f d = correct_for_orient_yaw(_tags[1].pos_ned - _tags[0].pos_ned);
     const float baseline = d.xy().length();
-    if (baseline < NLINK_TAG_MIN_BASELINE || baseline > NLINK_TAG_MAX_BASELINE ) {
+    if (baseline < NLINK_TAG_MIN_BASELINE) {
         return;
     }
 
     // reject a bad pairing: swapped ids, one tag not rigidly mounted, or a lost tag
-    const float sep = get_tag_sep();
+    const float sep = get_tag_sep_m();
     if ((sep > 0.1f) && ((baseline < 0.75f * sep) || (baseline > 1.25f * sep))) {
         if (now_ms - _last_warn_ms > 5000) {
             _last_warn_ms = now_ms;
@@ -223,18 +236,28 @@ void AP_Beacon_NLINK::compute_and_send_yaw(float pos_err_m)
     }
 
     // heading of the baseline, corrected for the mounting angle
-    const float yaw_rad = wrap_PI(atan2f(d.y, d.x) - get_tag_yaw_offset());
+    // (BCN_TAG_YAW_OFS is in degrees, the accessor returns radians)
+    const float yaw_rad = wrap_PI(atan2f(d.y, d.x) - get_tag_yaw_offset_rad());
 
     // first order low pass with an innovation gate for multipath jumps
     if (!_yaw_valid) {
         _yaw_filt = yaw_rad;
         _yaw_valid = true;
+        _yaw_bad_count = 0;
     } else {
         const float err = wrap_PI(yaw_rad - _yaw_filt);
         if (fabsf(err) > radians(20.0f)) {
-            return;
+            // reject isolated jumps, but do not lock the filter out forever if
+            // the heading really changed (e.g. the vehicle was spun by hand)
+            if (++_yaw_bad_count < NLINK_TAG_YAW_REJECT_MAX) {
+                return;
+            }
+            _yaw_filt = yaw_rad;
+            _yaw_bad_count = 0;
+        } else {
+            _yaw_bad_count = 0;
+            _yaw_filt = wrap_PI(_yaw_filt + err * NLINK_TAG_YAW_ALPHA);
         }
-        _yaw_filt = wrap_PI(_yaw_filt + err * NLINK_TAG_YAW_ALPHA);
     }
 
     // the EKF limits external navigation data to 50Hz
@@ -249,25 +272,19 @@ void AP_Beacon_NLINK::compute_and_send_yaw(float pos_err_m)
         return;
     }
 
-    // use the frontend position so it is already BCN_ORIENT_YAW corrected
-    Vector3f pos;
-    float pos_acc;
-    if (!_frontend.get_vehicle_position_ned(pos, pos_acc)) {
-        pos = _tags[0].pos_ned;
-        pos_acc = pos_err_m;
-    }
-
     // angular error of the heading estimate: sqrt(2) * position noise / baseline.
     // the EKF will clamp this to a minimum of 5 degrees anyway
-    const float ang_err = constrain_float(1.4142f * MAX(pos_err_m, 0.05f) / baseline,
+    const float ang_err = constrain_float(1.4142f * MAX(_pos_err, 0.05f) / baseline,
                                           radians(5.0f), radians(30.0f));
 
     Quaternion attitude;
     attitude.from_euler(0.0f, 0.0f, _yaw_filt);
 
-    vo->handle_pose_estimate(AP_HAL::micros64(), now_ms,
-                             pos.x, pos.y, pos.z, attitude,
-                             pos_acc, ang_err, 0, 0);
+    // both position and yaw are referenced to the position-tag sample time, so
+    // the EKF does not fuse a stale position as if it was fresh
+    vo->handle_pose_estimate(AP_HAL::micros64(), _pos_ms,
+                             _pos_ned.x, _pos_ned.y, _pos_ned.z, attitude,
+                             _pos_err, ang_err, 0, 0);
 #endif  // HAL_VISUALODOM_ENABLED
 }
 

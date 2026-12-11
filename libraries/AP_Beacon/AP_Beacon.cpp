@@ -118,12 +118,12 @@ const AP_Param::GroupInfo AP_Beacon::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_A4_POS", 9, AP_Beacon, anchor_pos[3], 0),
 
-    // @Param: _TAG_YAW_ENABLE
+    // @Param: _TAG_YAW_EN
     // @DisplayName: Calculate heading from two tags
     // @Description: Use the vector between two tags to calculate vehicle heading. Only used when BCN_TYPE is 4 (NLink). The position and range measurements are taken from the tag selected by BCN_TAG_POS_ID
     // @Values: 0:Disabled,1:Enabled
     // @User: Advanced
-    AP_GROUPINFO("_TAG_YAW_ENABLE", 10, AP_Beacon, tag_yaw_enable, 0),
+    AP_GROUPINFO("_TAG_YAW_EN", 10, AP_Beacon, tag_yaw_enable, 0),
 
     // @Param: _TAG_POS_ID
     // @DisplayName: Tag id used for position

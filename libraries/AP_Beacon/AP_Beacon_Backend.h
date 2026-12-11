@@ -50,6 +50,15 @@ public:
     float get_beacon_origin_lon(void) const { return _frontend.origin_lon; }
     float get_beacon_origin_alt(void) const { return _frontend.origin_alt; }
 
+    // dual tag heading configuration (backends that can report more than one tag)
+    bool tag_yaw_enabled(void) const { return _frontend.tag_yaw_enable.get() != 0; }
+    uint8_t get_tag_pos_id(void) const { return (uint8_t)_frontend.tag_pos_id.get(); }
+    uint8_t get_tag_yaw_id(void) const { return (uint8_t)_frontend.tag_yaw_id.get(); }
+    float get_tag_sep_m(void) const { return _frontend.tag_sep.get(); }
+    // mounting angle of the position-tag -> heading-tag vector, radians
+    // (BCN_TAG_YAW_OFS is in degrees, convert here so callers cannot forget)
+    float get_tag_yaw_offset_rad(void) const { return radians((float)_frontend.tag_yaw_offset.get()); }
+
 protected:
 
     // references
@@ -63,10 +72,9 @@ protected:
     // yaw correction methods
     Vector3f correct_for_orient_yaw(const Vector3f &vector);
 
-    // set the beacon positions from the A1_POS .. A4_POS parameters. Backends
-    // whose beacon system does not provide the anchor positions should call
-    // this from update()
-    void update_beacon_positions_from_params();
+    // set the beacon positions from the A1_POS .. A4_POS parameters and
+    // return the number of anchors that were set
+    uint8_t update_beacon_positions_from_params();
 
     AP_HAL::UARTDriver *uart;
 };

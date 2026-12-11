@@ -39,22 +39,29 @@ private:
     void parse_frame();
 
     // dual tag heading
-    void update_tag_yaw(uint8_t tag_id, const Vector3f &pos_ned, float pos_err_m);
-    void compute_and_send_yaw(float pos_err_m);
+    void update_tag_yaw(uint8_t tag_id, const Vector3f &pos_ned);
+    void compute_and_send_yaw();
 
     struct TagSample {
         Vector3f pos_ned;       // beacon frame, before BCN_ORIENT_YAW is applied
-        uint32_t last_ms;
-        bool valid;
+        uint32_t last_ms {};
+        bool valid {};
     };
 
     // [0] = position/range tag, [1] = heading tag
-    TagSample _tags[2];
+    TagSample _tags[2] {};
 
-    float _yaw_filt;            // filtered heading, radians
-    bool _yaw_valid;
-    uint32_t _yaw_send_ms;
-    uint32_t _last_warn_ms;
+    float _yaw_filt {};            // filtered heading, radians
+    bool _yaw_valid {};
+    uint8_t _yaw_bad_count {};     // consecutive samples rejected by the innovation gate
+    uint32_t _yaw_send_ms {};
+    uint32_t _last_warn_ms {};
+
+    // last position-tag sample, already corrected for BCN_ORIENT_YAW, used so the
+    // visual odometry message carries a sane timestamp
+    Vector3f _pos_ned {};
+    float _pos_err {};
+    uint32_t _pos_ms {};
 
     enum class ParseState : uint8_t {
         HEADER = 0,
